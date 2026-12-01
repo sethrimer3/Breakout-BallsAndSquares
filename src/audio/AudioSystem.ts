@@ -3,9 +3,13 @@ import type { CameraSystem } from "../systems/CameraSystem";
 import { spatialMix } from "./spatialAudio";
 import type { SaveManager } from "../progression/SaveManager";
 import fireCrackleUrl from "../assets/audio/fire-crackle.mp3?url";
+import fluorescentUrl from "../assets/audio/fluorescent-flicker-loop.mp3?url";
+import { crossfadedLoop } from "./fluorescentAmbience";
+import { SpatialAmbience } from "./SpatialAmbience";
+import { UpgradeTreeAudio } from "./UpgradeTreeAudio";
 
 /**
- * Procedural effects and a quiet, sampled fire ambience loop.
+ * Procedural effects and sampled menu and ambience cues.
  * AudioContext is lazily created on the first user gesture and throttled per
  * sound category so high fire rates never saturate the mixer.
  */
@@ -23,23 +27,23 @@ export class AudioSystem {
   private electronicVoices = 0;
   private electronicAt = { drone: -Infinity, prism: -Infinity };
   private readonly lastGooAt: Record<GooSound, number> = { launch: -Infinity, stick: -Infinity, release: -Infinity, burst: -Infinity };
-  private fireBuffer: AudioBuffer | null = null;
-  private fireLoad: Promise<void> | null = null;
-  private fireFailed = false;
-  private fireSource: AudioBufferSourceNode | null = null;
-  private fireGain: GainNode | null = null;
-  private fireSilentAt: number | null = null;
+  private readonly fireAmbience = new SpatialAmbience(fireCrackleUrl);
+  private readonly fluorescentAmbience = new SpatialAmbience(fluorescentUrl, (ctx, buffer) => crossfadedLoop(ctx, buffer, 0.65));
+  private readonly upgradeTreeAudio = new UpgradeTreeAudio(() => this.volume);
   private hasGesture = false;
   private camera: CameraSystem | null = null;
-  private firePan: StereoPannerNode | null = null;
 
   constructor(private save: SaveManager) {
     if (typeof window === "undefined") return;
-    const unlock = (): void => { this.hasGesture = true; this.ensure(); };
+    const unlock = (): void => {
+      this.hasGesture = true;
+      const ctx = this.ensure();
+      if (ctx) this.upgradeTreeAudio.preload(ctx);
+    };
     window.addEventListener("pointerdown", unlock, { passive: true });
     window.addEventListener("keydown", unlock);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) this.stopFireAmbience();
+      if (document.hidden) this.stopSampledAudio();
     });
   }
 
@@ -67,60 +71,51 @@ export class AudioSystem {
   toggleMute(): boolean {
     this.save.data.settings.muted = !this.save.data.settings.muted;
     this.save.save();
-    if (this.muted) this.stopFireAmbience();
+    if (this.muted) this.stopSampledAudio();
     else this.ensure();
     return this.save.data.settings.muted;
   }
 
-  /** One loop for all fires, capped at 8% before master volume, with smooth camera fades. */
-  updateFireAmbience(level: number, pan = 0): void {
-    const target = this.muted || document.hidden ? 0
-      : Math.max(0, Math.min(1, level)) * this.save.data.settings.volume * 0.08;
-    const ctx = target > 0 && this.hasGesture ? this.ensure() : this.ctx;
-    if (!ctx) return;
-    if (target > 0 && this.hasGesture && !this.fireBuffer && !this.fireLoad && !this.fireFailed) {
-      this.fireLoad = (async () => {
-        const response = await fetch(fireCrackleUrl);
-        if (!response.ok) throw new Error("Fire ambience asset could not be loaded");
-        this.fireBuffer = await ctx.decodeAudioData(await response.arrayBuffer());
-      })().catch(() => {
-        this.fireFailed = true;
-        console.warn("BREACH: fire ambience unavailable; other sound effects remain active.");
-      }).finally(() => { this.fireLoad = null; });
-    }
-    if (target > 0 && this.hasGesture && this.fireBuffer && !this.fireSource) {
-      this.fireGain = ctx.createGain();
-      this.fireGain.gain.value = 0;
-      this.fireSource = ctx.createBufferSource();
-      this.fireSource.buffer = this.fireBuffer;
-      this.fireSource.loop = true;
-      this.firePan = ctx.createStereoPanner();
-      this.fireSource.connect(this.fireGain).connect(this.firePan).connect(ctx.destination);
-      this.fireSource.start();
-    }
-    if (!this.fireGain) return;
-    this.fireGain.gain.setTargetAtTime(target, ctx.currentTime, 0.12);
-    this.firePan!.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime, 0.12);
-    if (target > 0) this.fireSilentAt = null;
-    else {
-      this.fireSilentAt ??= ctx.currentTime;
-      if (ctx.currentTime - this.fireSilentAt > 0.8) this.stopFireAmbience();
-    }
+  private get volume(): number {
+    return this.muted ? 0 : this.save.data.settings.volume;
   }
 
-  private stopFireAmbience(): void {
-    if (this.fireGain && this.ctx) {
-      this.fireGain.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.fireGain.gain.setValueAtTime(0, this.ctx.currentTime);
-    }
-    this.fireSource?.stop();
-    this.fireSource?.disconnect();
-    this.fireGain?.disconnect();
-    this.firePan?.disconnect();
-    this.firePan = null;
-    this.fireSource = null;
-    this.fireGain = null;
-    this.fireSilentAt = null;
+  /** One loop for all fires, capped at 8% before master volume. */
+  updateFireAmbience(level: number, pan = 0): void {
+    this.updateAmbience(this.fireAmbience, Math.min(1, level) * 0.08, pan);
+  }
+
+  /** Quiet ambience for nearby lab fixtures. */
+  updateFluorescentAmbience(level: number, pan = 0): void {
+    this.updateAmbience(this.fluorescentAmbience, Math.min(1, level) * 0.022, pan);
+  }
+
+  private updateAmbience(ambience: SpatialAmbience, level: number, pan: number): void {
+    const target = this.hasGesture && !document.hidden ? Math.max(0, level) * this.volume : 0;
+    const ctx = target > 0 ? this.ensure() : this.ctx;
+    if (ctx) ambience.update(ctx, target, Math.max(-1, Math.min(1, pan)));
+  }
+
+  playUpgradeTreeOpen(): void {
+    if (!this.hasGesture || this.volume <= 0) return;
+    const ctx = this.ensure();
+    if (ctx) this.upgradeTreeAudio.open(ctx);
+  }
+
+  playUpgradeTreeClose(): void {
+    const ctx = this.hasGesture && this.volume > 0 ? this.ensure() : null;
+    if (ctx) this.upgradeTreeAudio.close(ctx);
+    else this.upgradeTreeAudio.stop();
+  }
+
+  get upgradeTreeFlicker(): number {
+    return this.volume > 0 ? this.upgradeTreeAudio.strength() : 0;
+  }
+
+  private stopSampledAudio(): void {
+    this.fireAmbience.stop();
+    this.fluorescentAmbience.stop();
+    this.upgradeTreeAudio.stop();
   }
 
   private ensure(): AudioContext | null {

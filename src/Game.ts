@@ -7,6 +7,7 @@ import { GROVE_CACHE_STACKS, LATE_DROP_CHANCE, lateBlockReward } from "./world/c
 import { BULLET, CAMERA, DAMAGE_ROLL, COLORS, FACILITY, FOG, GROWTH, LIGHT, LOOT, SIM, SOLDIER, TERRAIN, WORLD } from "./config";
 import { AudioSystem } from "./audio/AudioSystem";
 import { fireAmbienceMix } from "./audio/fireAmbience";
+import { fluorescentAmbienceMix } from "./audio/fluorescentAmbience";
 import { labWorldSeed } from "./core/WorldSeed";
 import { SpeedrunTimer } from "./core/SpeedrunTimer";
 import { Rng } from "./core/Rng";
@@ -2660,6 +2661,9 @@ export class Game {
     const hudStart = performance.now();
     const fireMix = this.paused || this.runOver ? { gain: 0, pan: 0 } : fireAmbienceMix(this.fire, this.world, this.camera);
     this.audio.updateFireAmbience(fireMix.gain, fireMix.pan);
+    const fluorescent = this.paused || this.runOver || this.audio.muted || this.labDef.id !== 1
+      ? null : fluorescentAmbienceMix(this.world, this.camera);
+    this.audio.updateFluorescentAmbience(fluorescent?.gain ?? 0, fluorescent?.pan ?? 0);
     this.hud.update(this, now);
     this.debugOverlay.update();
     const t2 = performance.now();

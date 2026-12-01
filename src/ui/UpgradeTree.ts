@@ -1149,10 +1149,22 @@ export class UpgradeTree {
     }
   }
 
+  private poweredOnAt = -Infinity;
+  private powerOpacity = 1;
+
+  private updatePowerOn(time: number): void {
+    const intro = Math.min(1, 0.12 + Math.max(0, time - this.poweredOnAt) / 160);
+    const opacity = reducedMotion() ? 1 : Math.round(intro * (1 - 0.24 * this.game.audio.upgradeTreeFlicker) * 100) / 100;
+    if (opacity === this.powerOpacity) return;
+    this.powerOpacity = opacity;
+    this.fitBoxEl.style.opacity = opacity === 1 ? "" : String(opacity);
+  }
+
   private frame = (time: number): void => {
     this.raf = requestAnimationFrame(this.frame);
     const dt = this.lastFrame ? Math.min(1 / 30, (time - this.lastFrame) / 1000) : 0;
     this.lastFrame = time;
+    this.updatePowerOn(time);
     if (this.inLoadoutScreen) return;
     const heldId = this.drag?.moved ? this.drag.id : null;
     if (reducedMotion() || this.activeTab === "core") {
@@ -1745,12 +1757,18 @@ export class UpgradeTree {
   }
 
   show(): void {
+    const opening = !this.visible;
     if (!this.game.upgrades.isBranchUnlocked(this.activeTab)) this.activeTab = "core";
     this.expandedCategory = categoryForBranch(this.activeTab);
     this.inLoadoutScreen = false;
     this.activateBranch(true);
     this.refresh();
     this.root.classList.remove("hidden");
+    if (opening) {
+      this.poweredOnAt = performance.now();
+      this.game.audio.playUpgradeTreeOpen();
+      this.updatePowerOn(this.poweredOnAt);
+    }
     this.fitToScreen();
     this.tabsScroll.update();
     this.loadoutScroll.update();
@@ -1761,6 +1779,10 @@ export class UpgradeTree {
   }
 
   hide(): void {
+    if (this.visible) this.game.audio.playUpgradeTreeClose();
+    this.poweredOnAt = -Infinity;
+    this.powerOpacity = 1;
+    this.fitBoxEl.style.opacity = "";
     this.hideTooltip();
     this.root.classList.add("hidden");
     cancelAnimationFrame(this.raf);
