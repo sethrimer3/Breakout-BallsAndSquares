@@ -32,6 +32,7 @@ export const WEAPON_MARKETS: readonly WeaponMarket[] = [
   {weapon:"katana",label:"Katana",icon:"katana",unlock:"katana_unlock",paths:[
     path("katana_dash",null,["katana_impulse","katana_glide","katana_kinetic","katana_wide","katana_recovery","katana_perfect"]),path("gale_unlock","gale_edge",["gale_range"])]},
   {weapon:"flamethrower",label:"Flamer",icon:"flamethrower",unlock:"flame_unlock",paths:[path("napalm_unlock","napalm_garden"),path("cryospray_unlock","cryospray")]},
+  {weapon:"shuriken",label:"Shuriken",icon:"shuriken",unlock:"shuriken_unlock",paths:[path("fractal_unlock","fractal_star"),path("razor_unlock","razor_bloom")]},
 ];
 export const marketFor = (weapon: string): WeaponMarket | undefined => WEAPON_MARKETS.find(m=>m.weapon===weapon);
 export const accessId = (weapon: WeaponType): BlackMarketAccessId => `black_market_${weapon}`;

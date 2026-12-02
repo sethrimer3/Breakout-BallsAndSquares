@@ -462,6 +462,62 @@ export const FLAMETHROWER = {
   spreadDeg: 9,
 };
 
+/**
+ * Shuriken: thrown pixel-art stars that stick into blocks and enemies (riding
+ * along with anything that moves), then shatter into one shard per point.
+ */
+export const SHURIKEN = {
+  /** Throws per second. */
+  fireRate: 1.4,
+  /** Flight speed (units/s). */
+  speed: 260,
+  /** Seconds in flight before a miss shatters in the air. */
+  lifetime: 1.1,
+  /** Points on a fresh star (a triangle); the Points upgrade adds up to `maxPoints`. */
+  basePoints: 3,
+  maxPoints: 8,
+  /** Seconds a stuck star waits before it shatters. */
+  fuse: 0.55,
+  /** Each shard's damage as a share of the star's impact damage, before upgrades. */
+  shardRatio: 0.4,
+  /** Shard speed (units/s) and lifetime (seconds): a short, sharp spray. */
+  shardSpeed: 210,
+  shardLife: 0.2,
+  /** Spin in flight (radians/s). */
+  spin: 18,
+  /** Most stars alive at once (flying + stuck). */
+  poolSize: 96,
+};
+
+/** Impact damage of a star with `points` points: 4 for a triangle, +2 per extra point (14 at eight). */
+export function shurikenDamageFor(points: number): number {
+  return 2 * points - 2;
+}
+
+/** Shuriken Black Market paths (see ShurikenSystem). */
+export const FRACTAL_STAR = {
+  /** Each mini star's impact damage as a share of the shard it replaces. */
+  damageRatio: 0.6,
+  /** Shards each mini star breaks into. */
+  shards: 3,
+  /** Mini stars stick for this long before they burst. */
+  fuse: 0.35,
+  /** Mini star flight. */
+  speed: 190,
+  lifetime: 0.28,
+};
+
+export const RAZOR_BLOOM = {
+  /** Seconds a stuck star grinds its host before shattering. */
+  grindTime: 0.9,
+  /** Seconds between grind ticks. */
+  tick: 0.15,
+  /** Each tick's damage as a share of impact damage. */
+  tickRatio: 0.3,
+  /** Grinding spin (radians/s). */
+  spin: 30,
+};
+
 /** Fire: flame particles and burning rubble (see FireSystem). */
 export const FIRE = {
   /** Max live flame/smoke particles. */

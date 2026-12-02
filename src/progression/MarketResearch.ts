@@ -1,4 +1,4 @@
-import { BURROWER, CIRCUIT, FREEZE, GALE, NAPALM, ORBIT, RAIL, REVERSE, VACUUM } from "../config";
+import { BURROWER, CIRCUIT, FRACTAL_STAR, FREEZE, GALE, NAPALM, ORBIT, RAIL, RAZOR_BLOOM, REVERSE, VACUUM } from "../config";
 import type { SoldierStats } from "../entities/Soldier";
 import type { UpgradeBranch, UpgradeDef, UpgradeId } from "./UpgradeDefinitions";
 
@@ -20,7 +20,9 @@ export type MarketResearchId =
   | "rail_capacitor" | "rail_pierce"
   | "gale_pierce" | "gale_width"
   | "napalm_fuel" | "napalm_spill"
-  | "cryo_chill" | "cryo_reach";
+  | "cryo_chill" | "cryo_reach"
+  | "fractal_edge" | "fractal_split"
+  | "razor_serrate" | "razor_linger";
 
 interface Spec {
   id: MarketResearchId;
@@ -155,6 +157,24 @@ export const MARKET_RESEARCH_DEFS: readonly UpgradeDef[] = [
     desc: "+15% mist reach per level", levels: 4, cost: 12,
     value: (l) => 1 + 0.15 * l, format: pct, delta: "+15% REACH",
     apply: (s, l) => { s.cryoReachMult = 1 + 0.15 * l; } }),
+  // Shuriken: Fractal Star
+  research({ id: "fractal_edge", branch: "shuriken", root: "fractal_unlock", name: "Keen Fractals",
+    desc: "+20% mini star and mini shard damage per level", levels: 5, cost: 10,
+    value: (l) => 1 + 0.2 * l, format: pct, delta: "+20% FRACTAL DMG",
+    apply: (s, l) => { s.fractalDamageMult = 1 + 0.2 * l; } }),
+  research({ id: "fractal_split", branch: "shuriken", root: "fractal_unlock", name: "Finer Split",
+    desc: "+1 shard from every mini star, per level", levels: 3, cost: 14,
+    value: (l) => FRACTAL_STAR.shards + l, format: (v) => `${v} SHARDS`, delta: "+1 MINI SHARD",
+    apply: (s, l) => { s.fractalShards = FRACTAL_STAR.shards + l; } }),
+  // Shuriken: Razor Bloom
+  research({ id: "razor_serrate", branch: "shuriken", root: "razor_unlock", name: "Serrated Edge",
+    desc: "+25% grind damage per level", levels: 5, cost: 10,
+    value: (l) => 1 + 0.25 * l, format: pct, delta: "+25% GRIND DMG",
+    apply: (s, l) => { s.razorDamageMult = 1 + 0.25 * l; } }),
+  research({ id: "razor_linger", branch: "shuriken", root: "razor_unlock", name: "Long Bite",
+    desc: "+0.3s of grinding before the star shatters, per level", levels: 4, cost: 12,
+    value: (l) => RAZOR_BLOOM.grindTime + 0.3 * l, format: secs, delta: "+0.3s GRIND",
+    apply: (s, l) => { s.razorGrindTime = RAZOR_BLOOM.grindTime + 0.3 * l; } }),
 ];
 
 /** The path root each research node deepens. */

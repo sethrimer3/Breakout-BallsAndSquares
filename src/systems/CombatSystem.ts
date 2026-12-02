@@ -1,8 +1,9 @@
 import { steerHomingBullet } from "./HomingSystem";
 import {
   SOLDIER, DRONE, GOO, GALE, REVERSE, VACUUM, BURROWER, RAIL, NAPALM, CRYO, CIRCUIT,
-  ASSAULT_RIFLE, BULLET, FLAMETHROWER, GRENADE, KATANA, ROCKET_LAUNCHER, SNIPER_RIFLE, TURRET,
+  ASSAULT_RIFLE, BULLET, FLAMETHROWER, GRENADE, KATANA, ROCKET_LAUNCHER, SNIPER_RIFLE, TURRET, SHURIKEN, RAZOR_BLOOM,
 } from "../config";
+import { ShurikenSystem, type Shuriken } from "./ShurikenSystem";
 import { ReverseRevolver, type ReverseShot } from "./ReverseRevolver";
 import { OrbitCylinderSystem } from "./OrbitCylinder";
 import { DebrisSystem } from "./DebrisSystem";
@@ -70,6 +71,10 @@ export interface CombatEvents {
    * A flame jet licked terrain at subcell (sx, sy). Returns true if rubble there
    * is burning, in which case the jet does no damage (see FireSystem).
    */
+  /** A shuriken lodged in terrain or an enemy. */
+  onShurikenStick?(x: number, y: number, nx: number, ny: number, mini: boolean): void;
+  /** A shuriken broke apart into `shards` shards. */
+  onShurikenShatter?(x: number, y: number, shards: number, mini: boolean): void;
   onFlameHit?(sx: number, sy: number, x: number, y: number, nx: number, ny: number, sizeScale: number): boolean;
 }
 
@@ -101,6 +106,7 @@ export class CombatSystem {
   readonly napalm: NapalmSystem;
   readonly overcharge: OverchargeSystem;
   readonly circuit: CircuitRunnerSystem;
+  readonly shuriken: ShurikenSystem;
   stats: SoldierStats;
   /** Creatures bullets can hit before the terrain (the Blight's flowers, worms, specimens). */
   targets: BulletTargets | null = null;
@@ -126,6 +132,18 @@ export class CombatSystem {
     this.napalm = new NapalmSystem(world);
     this.overcharge = new OverchargeSystem(world);
     this.circuit = new CircuitRunnerSystem();
+    this.shuriken = new ShurikenSystem(world, {
+      damageTerrain: (sh, sx, sy, x, y, dx, dy, damage) => this.shurikenTerrainHit(sh, sx, sy, x, y, dx, dy, damage),
+      hitTarget: (sh, x, y, damage) => {
+        this.targets?.applyHit(damage, x, y);
+        this.napalm.igniteAt(x, y, 4, sh.ownerId);
+        this.events.onCreatureHit?.(x, y, -sh.dx, -sh.dy);
+      },
+      damageHost: (sh, host, damage) => this.shurikenGrindHost(sh, host, damage),
+      spawnShard: (sh, x, y, dx, dy) => this.spawnShurikenShard(sh, x, y, dx, dy),
+      onStick: (sh) => this.events.onShurikenStick?.(sh.x, sh.y, sh.nx, sh.ny, sh.mini),
+      onShatter: (sh) => this.events.onShurikenShatter?.(sh.x, sh.y, sh.mini ? sh.miniShards : sh.points, sh.mini),
+    });
 
     world.addDestroyListener((cx, cy, isSub, sx, sy) => {
       if (isSub) {
@@ -209,6 +227,7 @@ export class CombatSystem {
     this.napalm.clear();
     this.overcharge.clear();
     this.circuit.clear();
+    this.shuriken.clear();
   }
 
   /** Soldier body contact removes all remaining HP from a half-size block. */
@@ -271,6 +290,9 @@ export class CombatSystem {
         break;
       case "flamethrower":
         rate = this.stats.flameFireRate;
+        break;
+      case "shuriken":
+        rate = this.stats.shurikenFireRate;
         break;
     }
     return rate * this.stats.globalFireRateMult * s.mods.fireRateMult * s.fireRateScale;
@@ -624,6 +646,8 @@ export class CombatSystem {
           b.damage = 0;
         }
       }
+    } else if (s.weapon === "shuriken") {
+      this.throwShuriken(s, x, y, dx, dy);
     } else if (s.weapon === "pistol" && s.mutation === "orbit_cylinder") {
       const dmg = Math.round((this.stats.damage + this.stats.globalDamageBonus + s.mods.damageBonus) * this.stats.orbitDamageMult) * s.damageScale;
       const spd = this.stats.bulletSpeed * this.stats.globalBulletSpeedMult * s.mods.bulletSpeedMult;
@@ -972,6 +996,7 @@ export class CombatSystem {
         s.mutation === "rail_lance" ? stats.sniperDamage * stats.railDamageMult : stats.sniperDamage;
       case "katana": return stats.katanaDamage;
       case "flamethrower": return stats.flameDamage;
+      case "shuriken": return stats.shurikenDamage;
       case "pistol": return s.mutation === "drone_shepherd" ? stats.droneDamage : stats.damage;
     }
   }
@@ -1123,11 +1148,96 @@ export class CombatSystem {
         this.events.onCreatureHit?.(x, y, 0, 0);
       },
     });
+    this.shuriken.update(dt, this.targets);
     const items = this.bullets.items;
     for (let i = 0; i < items.length; i++) {
       const b = items[i];
       if (b.active) this.updateBullet(b, dt);
     }
+  }
+
+  /** Throw one star from (x, y) along (dx, dy), shaped by the thrower's stats and tree. */
+  private throwShuriken(s: Soldier, x: number, y: number, dx: number, dy: number): void {
+    const sh = this.shuriken.acquire();
+    if (!sh) return;
+    const st = this.stats;
+    const scale = s.damageScale;
+    sh.x = x;
+    sh.y = y;
+    sh.dx = dx;
+    sh.dy = dy;
+    sh.speed = SHURIKEN.speed * st.globalBulletSpeedMult * s.mods.bulletSpeedMult;
+    sh.life = SHURIKEN.lifetime;
+    sh.points = st.shurikenPoints;
+    sh.halfDamage = scale < 1;
+    const round = (v: number): number => (sh.halfDamage ? v : Math.max(1, Math.round(v)));
+    const impact = (st.shurikenDamage + st.globalDamageBonus + s.mods.damageBonus) * scale;
+    sh.damage = round(impact);
+    sh.shardDamage = round(impact * st.shurikenShardRatio);
+    sh.terrainDamageBonus = s.mods.terrainDamageBonus * scale;
+    sh.blightMultiplier = s.mods.blightMult;
+    sh.sizeScale = s.projectileScale;
+    sh.ownerId = s.id;
+    sh.kind = s.mutation === "fractal_star" ? "fractal" : s.mutation === "razor_bloom" ? "razor" : "standard";
+    sh.maxFuse = sh.kind === "razor" ? st.razorGrindTime : st.shurikenFuse;
+    sh.miniShards = st.fractalShards;
+    sh.fractalMult = st.fractalDamageMult;
+    sh.grindDamage = sh.kind === "razor" ? round(impact * RAZOR_BLOOM.tickRatio * st.razorDamageMult) : 0;
+    sh.rotation = Math.atan2(dy, dx);
+    sh.spinDir = this.rng.next() < 0.5 ? -1 : 1;
+  }
+
+  /** Impact or grind damage from a star on terrain subcell (sx, sy). */
+  private shurikenTerrainHit(sh: Shuriken, sx: number, sy: number, x: number, y: number, dx: number, dy: number, damage: number): 0 | 1 | 2 {
+    const w = this.world;
+    if (!w.subInBounds(sx, sy)) return 0;
+    const cx = sx >> 1;
+    const cy = sy >> 1;
+    const ci = cy * w.width + cx;
+    if (w.boundary[ci] !== 0) return 0;
+    const isSub = w.health[ci] === 0;
+    const isCore = !isSub && w.coreId[ci] > 0;
+    const isBlight = isSub ? w.isBlightSubAt(sx, sy) : w.isBlightAt(cx, cy);
+    let dmg = damage + w.breachBonusSub(sx, sy, sh.terrainDamageBonus) + (isCore ? this.stats.coreDamageBonus * (sh.halfDamage ? 0.5 : 1) : 0);
+    if (isBlight && sh.blightMultiplier > 1) dmg *= sh.blightMultiplier;
+    if (!sh.halfDamage) dmg = Math.max(1, Math.round(dmg));
+    this.currentOwnerId = sh.ownerId;
+    const res = w.damageSub(sx, sy, dmg, true, dx, dy, sh.halfDamage);
+    this.currentOwnerId = 0;
+    if (res > 0) this.napalm.igniteAt(x, y, 4, sh.ownerId);
+    this.events.onImpact?.(x, y, -dx, -dy, cx, cy, res, isSub, sh.ownerId);
+    return res;
+  }
+
+  /** Razor Bloom grind tick on the creature or enemy a star is lodged in. */
+  private shurikenGrindHost(sh: Shuriken, host: object, damage: number): void {
+    if (this.isEncounterKey(host)) {
+      this.late?.damageEncounter(host, damage);
+    } else if (this.isCreatureKey(host)) {
+      this.creatures?.damageCreature(host, damage, sh.x, sh.y);
+    } else if (this.targets) {
+      // Anything else (Wardens, fixtures, gold blocks): strike it along the stuck normal.
+      const ox = sh.x + sh.nx * 6;
+      const oy = sh.y + sh.ny * 6;
+      if (this.targets.raycast(ox, oy, -sh.nx, -sh.ny, 12) >= 0 && this.targets.targetKey === host) {
+        this.targets.applyHit(damage, sh.x, sh.y);
+      } else {
+        return;
+      }
+    }
+    this.events.onCreatureHit?.(sh.x, sh.y, sh.nx, sh.ny);
+  }
+
+  /** One shard of a shattered star: a short, fast steel sliver that deals the secondary damage. */
+  private spawnShurikenShard(sh: Shuriken, x: number, y: number, dx: number, dy: number): void {
+    const b = this.spawnBullet(x, y, dx, dy, SHURIKEN.shardSpeed, 0, SHURIKEN.shardLife, 0, sh.ownerId, 0, 0, 0, 0, sh.sizeScale, 1);
+    if (!b) return;
+    b.shard = true;
+    b.damage = sh.shardDamage;
+    b.halfDamage = sh.halfDamage;
+    b.terrainDamageBonus = sh.terrainDamageBonus * 0.5;
+    b.blightMultiplier = sh.blightMultiplier;
+    b.bounceLeft = 0;
   }
 
   private isEncounterKey(k: object | null): k is Encounter {

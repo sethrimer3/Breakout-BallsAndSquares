@@ -119,6 +119,7 @@ describe("Secondary Abilities — Grenade & Category Matrix", () => {
       "sniper_rifle",
       "katana",
       "flamethrower",
+      "shuriken",
     ]);
     expect(secondaryCat.branches).toEqual(["grenade", "turret"]);
   });

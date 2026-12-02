@@ -7,6 +7,7 @@ import { visibleRoomLightIndices } from "./RoomLightIndex";
 import { DamageNumberRenderer } from "./DamageNumberRenderer";
 import { drawMapBoundary } from "./MapBoundaryRenderer";
 import { drawWeaponExpansion } from "./WeaponExpansionRenderer";
+import { drawShuriken } from "./ShurikenRenderer";
 import { drawGoo } from "./GooRenderer";
 import { LateAtmosphere } from "./LateAtmosphere";
 import { drawPortalPreview, drawSpawnDenied, drawSpawnPortal } from "./PortalRenderer";
@@ -302,6 +303,7 @@ export class Renderer {
     const symbioteFrame = still || game.lighting.quality === "low" ? 0 : Math.floor(wallClockMs / 180);
     this.drawSoldiers(symbioteFrame);
     this.drawGrenades();
+    drawShuriken(this.ctx, game.camera, game.combat.shuriken);
     drawGoo(ctx, cam, game.combat.goo, still, game.lighting.quality === "low");
     this.drawTurrets();
     game.late.drawOverlay(ctx, cam);
@@ -1199,6 +1201,17 @@ export class Renderer {
       const isSniper = b.style === 2;
       // Flame jets and Circuit Runner have separate renderers.
       if (b.style === 4 || b.circuit) continue;
+      if (b.shard) {
+        // Shuriken shard: a two-pixel steel sliver, bright at the leading point.
+        if (sx < -8 || sy < -8 || sx > cam.viewW + 8 || sy > cam.viewH + 8) continue;
+        const hx = Math.floor(b.x / px);
+        const hy = Math.floor(b.y / px);
+        ctx.fillStyle = "#7f8d9c";
+        this.fillArtPixel(Math.round(hx - b.dx * 1.5), Math.round(hy - b.dy * 1.5), 1);
+        ctx.fillStyle = "#f4f8fb";
+        this.fillArtPixel(hx, hy, 1);
+        continue;
+      }
       if (b.style === 3) {
         // The crescent has its own width-dependent bounds.
         this.drawSlash(b);

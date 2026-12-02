@@ -10,6 +10,8 @@ import {
   GROWTH,
   KATANA,
   FLAMETHROWER,
+  SHURIKEN,
+  shurikenDamageFor,
   LOOT,
   ROCKET_LAUNCHER,
   SHOTGUN,
@@ -34,6 +36,7 @@ export type UpgradeBranch =
   | "sniper_rifle"
   | "katana"
   | "flamethrower"
+  | "shuriken"
   | "grenade"
   | "turret"
   | "facility"
@@ -131,6 +134,11 @@ export type UpgradeId =
   | "flame_range"
   | "flame_fire_rate"
   | "flame_kindling"
+  | "shuriken_unlock"
+  | "shuriken_points"
+  | "shuriken_fire_rate"
+  | "shuriken_shards"
+  | "shuriken_fuse"
   // Grenade Tree (Secondary Weapon)
   | "grenade_unlock"
   | "grenade_charge"
@@ -1586,6 +1594,106 @@ const EXISTING_DEFS: readonly UpgradeDef[] = [
   },
 
   // =========================================================================
+  // 9c) SHURIKEN TREE (Starts locked — stars that stick, then shatter into shards)
+  // =========================================================================
+  {
+    id: "shuriken_unlock",
+    branch: "shuriken",
+    name: "Unlock Shuriken",
+    shortDesc: "Unlocks the Shuriken: thrown stars stick into blocks and enemies, then shatter into one shard per point",
+    color: "#c9d6e3",
+    grid: { col: 0, row: 0 },
+    parent: null,
+    maxLevel: 1,
+    baseCost: 120,
+    costMultiplier: 1,
+    valueAt: (lvl) => lvl,
+    formatValue: (v) => (v > 0 ? "UNLOCKED" : "LOCKED"),
+    formatDelta: () => "UNLOCK WEAPON",
+    apply: (s, lvl) => {
+      s.shurikenUnlocked = lvl > 0;
+    },
+    icon: "shuriken",
+  },
+  {
+    id: "shuriken_points",
+    branch: "shuriken",
+    name: "More Points",
+    shortDesc: "+1 point per level (triangle up to eight points): +2 impact damage and one more shard",
+    color: "#e6eef5",
+    grid: { col: 1, row: 0 },
+    parent: "shuriken_unlock",
+    maxLevel: SHURIKEN.maxPoints - SHURIKEN.basePoints,
+    baseCost: 60,
+    costMultiplier: 2.1,
+    valueAt: (lvl) => SHURIKEN.basePoints + lvl,
+    formatValue: (v) => `${v} POINTS · ${shurikenDamageFor(v)} DMG`,
+    formatDelta: () => "+1 POINT · +2 DMG",
+    apply: (s, lvl) => {
+      s.shurikenPoints = SHURIKEN.basePoints + lvl;
+      s.shurikenDamage = shurikenDamageFor(s.shurikenPoints);
+    },
+    icon: "shuriken",
+  },
+  {
+    id: "shuriken_fire_rate",
+    branch: "shuriken",
+    name: "Quick Wrist",
+    shortDesc: "+12% throws per second per level",
+    color: "#9fb4c8",
+    grid: { col: -1, row: 0 },
+    parent: "shuriken_unlock",
+    maxLevel: 6,
+    baseCost: 40,
+    costMultiplier: 1.6,
+    valueAt: (lvl) => +(SHURIKEN.fireRate * (1 + 0.12 * lvl)).toFixed(2),
+    formatValue: (v) => `${v.toFixed(2)}/s`,
+    formatDelta: () => "+12% RATE",
+    apply: (s, lvl) => {
+      s.shurikenFireRate = SHURIKEN.fireRate * (1 + 0.12 * lvl);
+    },
+    icon: "fireRate",
+  },
+  {
+    id: "shuriken_shards",
+    branch: "shuriken",
+    name: "Brittle Steel",
+    shortDesc: "+10% shard damage (share of impact damage) per level",
+    color: "#b7c6d4",
+    grid: { col: 0, row: 1 },
+    parent: "shuriken_unlock",
+    maxLevel: 5,
+    baseCost: 45,
+    costMultiplier: 1.7,
+    valueAt: (lvl) => Math.round(100 * (SHURIKEN.shardRatio + 0.1 * lvl)),
+    formatValue: (v) => `${v}% SHARD`,
+    formatDelta: () => "+10% SHARD DMG",
+    apply: (s, lvl) => {
+      s.shurikenShardRatio = SHURIKEN.shardRatio + 0.1 * lvl;
+    },
+    icon: "impact",
+  },
+  {
+    id: "shuriken_fuse",
+    branch: "shuriken",
+    name: "Hair Trigger",
+    shortDesc: "-0.08s before a stuck star shatters, per level",
+    color: "#ffd84d",
+    grid: { col: 0, row: -1 },
+    parent: "shuriken_unlock",
+    maxLevel: 4,
+    baseCost: 36,
+    costMultiplier: 1.65,
+    valueAt: (lvl) => +(SHURIKEN.fuse - 0.08 * lvl).toFixed(2),
+    formatValue: (v) => `${v.toFixed(2)}s`,
+    formatDelta: () => "-0.08s FUSE",
+    apply: (s, lvl) => {
+      s.shurikenFuse = SHURIKEN.fuse - 0.08 * lvl;
+    },
+    icon: "range",
+  },
+
+  // =========================================================================
   // 10) GRENADE TREE (Secondary Weapon / Equippable Ability)
   // =========================================================================
   {
@@ -2091,7 +2199,7 @@ export const BRANCH_UNLOCK: Partial<Record<UpgradeBranch, UpgradeId>> = {
   resources: "unlock_resources", blight: "unlock_blight", formations: "unlock_formations", facility: "unlock_facility",
   arsenal: "unlock_primary",
   pistol: "unlock_primary", shotgun: "unlock_primary", squelch: "unlock_primary", assault_rifle: "unlock_primary", rocket_launcher: "unlock_primary",
-  sniper_rifle: "unlock_primary", katana: "unlock_primary", flamethrower: "unlock_primary",
+  sniper_rifle: "unlock_primary", katana: "unlock_primary", flamethrower: "unlock_primary", shuriken: "unlock_primary",
   grenade: "unlock_secondary", turret: "unlock_secondary",
 };
 

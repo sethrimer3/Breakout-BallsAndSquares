@@ -119,7 +119,7 @@ export const CATEGORIES: readonly CategoryInfo[] = [
     name: "PRIMARY WEAPONS",
     icon: "rifle",
     color: "#52f296",
-    branches: ["pistol", "shotgun", "squelch", "assault_rifle", "rocket_launcher", "sniper_rifle", "katana", "flamethrower"],
+    branches: ["pistol", "shotgun", "squelch", "assault_rifle", "rocket_launcher", "sniper_rifle", "katana", "flamethrower", "shuriken"],
   },
   {
     id: "secondary",
@@ -181,6 +181,7 @@ const TAB_ICONS: Record<UpgradeBranch, { icon: SpriteName; color: string }> = {
   sniper_rifle: { icon: "sniper", color: UI_COLORS.soldier },
   katana: { icon: "katana", color: "#38d6ff" },
   flamethrower: { icon: "flamethrower", color: "#ff7a18" },
+  shuriken: { icon: "shuriken", color: "#c9d6e3" },
   grenade: { icon: "grenade", color: "#ff9d3b" },
   turret: { icon: "turret", color: "#38d6ff" },
   facility: { icon: "keycard", color: "#7fb2ff" },
@@ -570,6 +571,7 @@ export class UpgradeTree {
       st.sniperUnlocked ||
       st.katanaUnlocked ||
       st.flameUnlocked ||
+      st.shurikenUnlocked ||
       st.grenadeUnlocked ||
       st.turretUnlocked ||
       hasBehaviors
@@ -649,6 +651,8 @@ export class UpgradeTree {
         this.subEl.textContent = "KATANA WEAPON TREE — RAPID HIGH-PIERCE ENERGY SLASHES & ANTI-BLIGHT CRITS";
       } else if (tab === "flamethrower") {
         this.subEl.textContent = "FLAMETHROWER WEAPON TREE — SHORT-RANGE FIRE STREAM THAT SETS RUBBLE BURNING";
+      } else if (tab === "shuriken") {
+        this.subEl.textContent = "SHURIKEN WEAPON TREE — STARS THAT STICK, THEN SHATTER INTO ONE SHARD PER POINT";
       } else if (tab === "grenade") {
         this.subEl.textContent = "STICKY GRENADE SECONDARY WEAPON TREE — HIGH-EXPLOSIVE STICKY ORDNANCE";
       } else if (tab === "turret") {
@@ -1310,6 +1314,7 @@ export class UpgradeTree {
         (branch === "sniper_rifle" && def.id !== "sniper_unlock" && u.levelOf("sniper_unlock") === 0) ||
         (branch === "katana" && def.id !== "katana_unlock" && u.levelOf("katana_unlock") === 0) ||
         (branch === "flamethrower" && def.id !== "flame_unlock" && u.levelOf("flame_unlock") === 0) ||
+        (branch === "shuriken" && def.id !== "shuriken_unlock" && u.levelOf("shuriken_unlock") === 0) ||
         (branch === "grenade" && def.id !== "grenade_unlock" && u.levelOf("grenade_unlock") === 0) ||
         (branch === "turret" && def.id !== "turret_unlock" && u.levelOf("turret_unlock") === 0);
       let prerequisite = def.parent;
@@ -1383,6 +1388,7 @@ export class UpgradeTree {
       { id: "sniper_rifle", label: "SNIPER", unlocked: st.sniperUnlocked },
       { id: "katana", label: "KATANA", unlocked: st.katanaUnlocked },
       { id: "flamethrower", label: "FLAMER", unlocked: st.flameUnlocked },
+      { id: "shuriken", label: "SHURIKEN", unlocked: st.shurikenUnlocked },
     ];
 
     const secondaryDefs: { id: SecondaryWeaponType | null; label: string; unlocked: boolean; icon: SpriteName }[] = [
@@ -1438,6 +1444,10 @@ export class UpgradeTree {
           {id:null,label:"STANDARD",unlocked:true},
           {id:"napalm_garden",label:"NAPALM GARDEN",unlocked:st.napalmUnlocked},
           {id:"cryospray",label:"CRYOSPRAY",unlocked:st.cryosprayUnlocked},
+        ] : curW === "shuriken" ? [
+          {id:null,label:"STANDARD",unlocked:true},
+          {id:"fractal_star",label:"FRACTAL STAR",unlocked:st.fractalUnlocked},
+          {id:"razor_bloom",label:"RAZOR BLOOM",unlocked:st.razorUnlocked},
         ] : [];
       const compat = curM ? mutationCompatibility(curM) : null;
       const compatHtml = compat && compat.inactive.length > 0
@@ -1459,6 +1469,8 @@ export class UpgradeTree {
         wSummary = `${st.katanaDash ? "Rebound dash · " : ""}Slash · ${damageRange(st.katanaDamage)} DMG (${st.katanaBlightMultiplier}× Blight) · ${st.katanaPierce} Pierce · ${st.katanaFireRate.toFixed(1)}/s`;
       } else if (curW === "flamethrower") {
         wSummary = `Flame · ${damageRange(st.flameDamage)} DMG · ${st.flameFireRate.toFixed(1)}/s · ignites rubble`;
+      } else if (curW === "shuriken") {
+        wSummary = `${st.shurikenPoints}-point star · ${damageRange(st.shurikenDamage)} DMG · sticks → ${st.shurikenPoints} shards · ${st.shurikenFireRate.toFixed(2)}/s`;
       }
       if(curM==="reverse_revolver")wSummary=`Pause → rewind exact shot path · ${damageRange(st.damage)} DMG`;
       else if(curM==="orbit_cylinder")wSummary=`Orbit rounds (${damageRange(st.damage)} DMG) → sling on real wall bounce`;
@@ -1475,6 +1487,8 @@ export class UpgradeTree {
       else if(curM==="gale_edge")wSummary=`Flying crescents · ${st.galeDistance} range · Momentum inactive`;
       else if(curM==="napalm_garden")wSummary=`Unlit fuel (10s) · lit by other weapons → 15× ${damageRange(st.flameDamage)} DMG / 3s`;
       else if(curM==="cryospray")wSummary=`Freezing mist · 50% slow / 2× DMG / 0.5× Blight · shatter`;
+      else if(curM==="fractal_star")wSummary=`Shards are mini stars that stick and burst into ${st.fractalShards} shards each`;
+      else if(curM==="razor_bloom")wSummary=`Stuck stars grind their host for ${st.razorGrindTime.toFixed(1)}s, then shatter`;
       if (curS === "grenade") {
         wSummary += ` · NADE: ${st.grenadeBlocksRequired} blk (${st.grenadeDamage} dmg)`;
       } else if (curS === "turret") {
@@ -1673,6 +1687,7 @@ export class UpgradeTree {
       ["sniper_rifle", "SNIPER", st.sniperUnlocked],
       ["katana", "KATANA", st.katanaUnlocked],
       ["flamethrower", "FLAMER", st.flameUnlocked],
+      ["shuriken", "SHURIKEN", st.shurikenUnlocked],
       ["grenade", "GRENADE", st.grenadeUnlocked],
       ["turret", "TURRET", st.turretUnlocked],
     ];

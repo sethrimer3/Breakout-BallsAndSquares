@@ -27,6 +27,7 @@ const BRANCHES: UpgradeBranch[] = [
   "sniper_rifle",
   "katana",
   "flamethrower",
+  "shuriken",
 ];
 
 /** A rectangular tree of `cols` by `rows` cells around the center. */

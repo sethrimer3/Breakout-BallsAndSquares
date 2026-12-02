@@ -16,6 +16,7 @@ export type ExpansionUpgradeId =
   | "rail_lance_unlock"
   | "gale_unlock" | "gale_range"
   | "napalm_unlock" | "cryospray_unlock"
+  | "fractal_unlock" | "razor_unlock"
   | "goo_dwell" | "goo_damage" | "goo_radius" | "goo_rate" | "goo_residue"
   | "katana_dash" | "katana_impulse" | "katana_glide" | "katana_kinetic" | "katana_wide" | "katana_recovery" | "katana_perfect"
   | "drone_unlock" | "drone_capacity" | "drone_cycle" | "drone_damage" | "drone_speed" | "drone_aim" | "drone_health" | "drone_recall"
@@ -32,7 +33,7 @@ function node(id: ExpansionUpgradeId, branch: UpgradeBranch, name: string, desc:
     baseCost: cost, costMultiplier: levels === 1 ? 1 : 1.65,
     color: isGoo ? "#9cde68" : isPrism ? "#d37cff" : "#38d6ff",
     apply, valueAt: value, formatValue: format, formatDelta: () => desc, parent, currency,
-    icon: isGoo ? "grenade" : isDrone ? "turret" : branch === "katana" ? "katana" : "bulletFast" };
+    icon: isGoo ? "grenade" : isDrone ? "turret" : branch === "katana" ? "katana" : branch === "shuriken" ? "shuriken" : "bulletFast" };
 }
 const count = (n: number) => n;
 const unlocked = (n: number) => n ? "UNLOCKED" : "LOCKED";
@@ -69,6 +70,10 @@ export const EXPANSION_DEFS: readonly UpgradeDef[] = [
     (s,l)=>{s.napalmUnlocked=l>0;},count,unlocked,"flame_unlock","essence"),
   node("cryospray_unlock","flamethrower","Cryospray","Unlock Flamethrower mutation: freezing mist chills enemies, halves Blight growth & primes shatter",1,-1,1,35,
     (s,l)=>{s.cryosprayUnlocked=l>0;},count,unlocked,"flame_unlock","essence"),
+  node("fractal_unlock","shuriken","Fractal Star","Unlock Shuriken mutation: shards are mini stars that stick and burst again into shards of their own",-1,-1,1,35,
+    (s,l)=>{s.fractalUnlocked=l>0;},count,unlocked,"shuriken_unlock","essence"),
+  node("razor_unlock","shuriken","Razor Bloom","Unlock Shuriken mutation: stuck stars spin and grind their host for a while, then shatter",1,-1,1,35,
+    (s,l)=>{s.razorUnlocked=l>0;},count,unlocked,"shuriken_unlock","essence"),
 
   node("goo_dwell", "squelch", "Elastic Recall", "-0.02s contact dwell per level (minimum 0.08s)", -1,2,5,70,
     (s,l)=>{s.gooDwell=Math.max(0.08,GOO.dwell-l*0.02);}, l=>Math.max(0.08,GOO.dwell-l*0.02),seconds,"goo_unlock"),

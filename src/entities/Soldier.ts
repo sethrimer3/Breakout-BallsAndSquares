@@ -25,6 +25,10 @@ import {
   FREEZE,
   RAIL,
   NAPALM,
+  SHURIKEN,
+  shurikenDamageFor,
+  RAZOR_BLOOM,
+  FRACTAL_STAR,
 } from "../config";
 import { latentValue, symbioteStage, type LatentLevels, type LatentUpgradeId } from "../progression/LatentAbilities";
 import { SOLDIER_SHAPES, soldierShapeIndex } from "./soldierShapes";
@@ -39,7 +43,8 @@ export type WeaponType =
   | "rocket_launcher"
   | "sniper_rifle"
   | "katana"
-  | "flamethrower";
+  | "flamethrower"
+  | "shuriken";
 
 export type LegacyWeaponType = "goo_mortar" | "drone_shepherd" | "prism_laser";
 export type AnyWeaponType = WeaponType | LegacyWeaponType;
@@ -59,7 +64,9 @@ export type PrimaryMutation =
   | "rail_lance"
   | "gale_edge"
   | "napalm_garden"
-  | "cryospray";
+  | "cryospray"
+  | "fractal_star"
+  | "razor_bloom";
 
 export type SecondaryWeaponType = "grenade" | "turret";
 
@@ -172,6 +179,23 @@ export interface SoldierStats {
   flameLifetime: number;
   /** Multiplier on how long rubble burns. */
   flameBurnMult: number;
+  // Shuriken stats
+  shurikenUnlocked: boolean;
+  shurikenFireRate: number;
+  /** Points on each star (3 = triangle ... 8); one shard per point. */
+  shurikenPoints: number;
+  /** Impact damage of one star. */
+  shurikenDamage: number;
+  /** Each shard's damage as a share of impact damage. */
+  shurikenShardRatio: number;
+  /** Seconds a stuck star waits before it shatters. */
+  shurikenFuse: number;
+  fractalUnlocked: boolean;
+  razorUnlocked: boolean;
+  fractalDamageMult: number;
+  fractalShards: number;
+  razorDamageMult: number;
+  razorGrindTime: number;
   // SQUELCH primary weapon prototype
   gooUnlocked: boolean;
   gooFireRate: number;
@@ -325,6 +349,18 @@ export function baseSoldierStats(): SoldierStats {
     flameDamage: FLAMETHROWER.damage,
     flameLifetime: FLAMETHROWER.lifetime,
     flameBurnMult: 1,
+    shurikenUnlocked: false,
+    shurikenFireRate: SHURIKEN.fireRate,
+    shurikenPoints: SHURIKEN.basePoints,
+    shurikenDamage: shurikenDamageFor(SHURIKEN.basePoints),
+    shurikenShardRatio: SHURIKEN.shardRatio,
+    shurikenFuse: SHURIKEN.fuse,
+    fractalUnlocked: false,
+    razorUnlocked: false,
+    fractalDamageMult: 1,
+    fractalShards: FRACTAL_STAR.shards,
+    razorDamageMult: 1,
+    razorGrindTime: RAZOR_BLOOM.grindTime,
     gooUnlocked: false,
     gooFireRate: GOO.fireRate,
     gooMass: GOO.startingMass,
@@ -579,6 +615,9 @@ export function resolvePrimaryMutation(weapon: WeaponType, mutation: unknown, st
   } else if (weapon === "flamethrower") {
     if (mutation === "napalm_garden" && stats.napalmUnlocked) return mutation;
     if (mutation === "cryospray" && stats.cryosprayUnlocked) return mutation;
+  } else if (weapon === "shuriken") {
+    if (mutation === "fractal_star" && stats.fractalUnlocked) return mutation;
+    if (mutation === "razor_bloom" && stats.razorUnlocked) return mutation;
   }
   return null;
 }
@@ -621,6 +660,10 @@ export function mutationCompatibility(mutation: PrimaryMutation | null): Mutatio
       return { active: ["Fire Rate", "Damage (0.2s Burn Ticks)"], inactive: ["Rubble Burn Duration"] };
     case "cryospray":
       return { active: ["Fire Rate"], inactive: ["Flame Damage (Cold-Only)", "Rubble Burn Duration"] };
+    case "fractal_star":
+      return { active: ["Points", "Throw Rate", "Brittle Steel (Shard DMG)", "Hair Trigger (Fuse)"], inactive: [] };
+    case "razor_bloom":
+      return { active: ["Points", "Throw Rate", "Brittle Steel (Shard DMG)"], inactive: ["Hair Trigger (Grind Time Instead)"] };
     default:
       return { active: ["All base weapon upgrades"], inactive: [] };
   }

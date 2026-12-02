@@ -83,6 +83,8 @@ export class Bullet {
   napalmSpray = false;
   /** Cryospray mist flag (cold-only, no fire ignition). */
   cryoSpray = false;
+  /** A shuriken shard (drawn as a steel sliver). */
+  shard = false;
   /** Overcharge Conductor charging round (zero direct damage, stacks per target). */
   overcharge = false;
   /** Snapshot AR discharge power (arDamage + globalDamageBonus + soldier damageBonus) for Overcharge rounds. */
@@ -122,6 +124,7 @@ export class Bullet {
 /** Reset all per-projectile fields on pooled Bullet reuse so no mutation state leaks. */
 export function resetBulletFields(b: Bullet): void {
   b.homing = false;
+  b.shard = false;
   b.homingCooldown = 0;
   b.homingLocked = false;
   b.homingX = b.homingY = 0;
