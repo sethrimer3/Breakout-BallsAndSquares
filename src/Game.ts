@@ -257,6 +257,19 @@ export class Game {
       onExplosion: (x, y, rad, damage, visualOnly) => this.onExplosion(x, y, rad, damage, visualOnly),
       onGrenadeThrow: (s, x, y, dx, dy) => this.onGrenadeThrow(s, x, y, dx, dy),
       onGrenadeStick: (x, y, nx, ny) => this.onGrenadeStick(x, y, nx, ny),
+      onShurikenStick: (x, y, nx, ny, mini) => {
+        if (!mini) this.audio.playImpact(x, y);
+        if (this.nearView(x, y, 24)) this.particles.spawn(PKind.Spark, x, y, nx * 40, ny * 40, 0.08, 1, 0xdfe8f0, 6);
+      },
+      onShurikenShatter: (x, y, shards, mini) => {
+        if (!mini) this.audio.playRicochet(x, y);
+        if (!this.nearView(x, y, 32)) return;
+        for (let i = 0; i < shards; i++) {
+          const a = this.rng.range(0, Math.PI * 2);
+          const sp = this.rng.range(40, 110);
+          this.particles.spawn(PKind.Spark, x, y, Math.cos(a) * sp, Math.sin(a) * sp, this.rng.range(0.05, 0.12), 1, 0xc9d6e3, 6);
+        }
+      },
       onGrenadeBeep: (x, y, pct) => this.onGrenadeBeep(x, y, pct),
       onRevolverReturn: (x,y) => this.audio.playRicochet(x,y),
       onDroneLaunch: (x,y) => this.audio.playDrone(x,y),
@@ -1232,6 +1245,8 @@ export class Game {
         return this.stats.katanaUnlocked;
       case "flamethrower":
         return this.stats.flameUnlocked;
+      case "shuriken":
+        return this.stats.shurikenUnlocked;
     }
   }
 
@@ -1379,6 +1394,11 @@ export class Game {
       // No white muzzle flash: the stream lights its surroundings with warm firelight.
       this.audio.playFlame(mx, my);
       this.fire.nozzle(s.id * 3 + side, mx + dx * 10, my + dy * 10);
+      return;
+    }
+    if (s.weapon === "shuriken") {
+      // A thrown star: a quick whoosh, no muzzle flash.
+      this.audio.playSlash(mx, my);
       return;
     }
     if (s.weapon === "katana") {

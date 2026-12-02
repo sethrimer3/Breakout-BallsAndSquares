@@ -65,6 +65,7 @@ const VALID_WEAPONS: readonly WeaponType[] = [
   "sniper_rifle",
   "katana",
   "flamethrower",
+  "shuriken",
 ];
 
 const VALID_MUTATIONS: readonly PrimaryMutation[] = [
@@ -83,6 +84,8 @@ const VALID_MUTATIONS: readonly PrimaryMutation[] = [
   "gale_edge",
   "napalm_garden",
   "cryospray",
+  "fractal_star",
+  "razor_bloom",
 ];
 const MAX_SOLDIER_SLOTS = 8;
 
@@ -482,6 +485,8 @@ export function sanitizeSaveData(raw: unknown): SaveData {
       ld.weapon = "pistol";
     } else if (ld.weapon === "flamethrower" && (def.upgrades.flame_unlock ?? 0) === 0) {
       ld.weapon = "pistol";
+    } else if (ld.weapon === "shuriken" && (def.upgrades.shuriken_unlock ?? 0) === 0) {
+      ld.weapon = "pistol";
     }
 
     // Enforce unique non-Pistol primary ownership across squad slots.
@@ -508,6 +513,8 @@ export function sanitizeSaveData(raw: unknown): SaveData {
     else if (ld.mutation === "gale_edge" && (ld.weapon !== "katana" || def.upgrades.gale_unlock === 0)) ld.mutation = null;
     else if (ld.mutation === "napalm_garden" && (ld.weapon !== "flamethrower" || def.upgrades.napalm_unlock === 0)) ld.mutation = null;
     else if (ld.mutation === "cryospray" && (ld.weapon !== "flamethrower" || def.upgrades.cryospray_unlock === 0)) ld.mutation = null;
+    else if (ld.mutation === "fractal_star" && (ld.weapon !== "shuriken" || !def.upgrades.fractal_unlock)) ld.mutation = null;
+    else if (ld.mutation === "razor_bloom" && (ld.weapon !== "shuriken" || !def.upgrades.razor_unlock)) ld.mutation = null;
 
     if (ld.secondary === "grenade" && (def.upgrades.grenade_unlock ?? 0) === 0) {
       ld.secondary = null;

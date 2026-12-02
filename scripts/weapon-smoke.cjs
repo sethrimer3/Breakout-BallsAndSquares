@@ -32,6 +32,7 @@ fs.mkdirSync(artifacts, { recursive: true });
      'sniper_unlock','prism_unlock','prism_spectrum','prism_overload','rail_lance_unlock',
      'rocket_unlock','burrower_unlock','freeze_rockets_unlock',
      'flame_unlock','napalm_unlock','cryospray_unlock',
+     'shuriken_unlock','fractal_unlock','razor_unlock',
    ])g.upgradeTree.nodeEls.get(id).dataset.smoke=id;
   });
   await page.locator('.tree-cat-btn[data-cat="primary"]').click();
@@ -68,6 +69,7 @@ fs.mkdirSync(artifacts, { recursive: true });
   for(let i=0;i<6;i++)await buy('prism_spectrum');await buy('prism_overload');await buy('rail_lance_unlock');
   await page.locator('[data-tab="rocket_launcher"]').click();await buy('rocket_unlock');await buy('burrower_unlock');await buy('freeze_rockets_unlock');
   await page.locator('[data-tab="flamethrower"]').click();await buy('flame_unlock');await buy('napalm_unlock');await buy('cryospray_unlock');
+  await page.locator('[data-tab="shuriken"]').click();await buy('shuriken_unlock');await buy('fractal_unlock');await buy('razor_unlock');
   assert.deepEqual(await page.evaluate(()=>['goo_residue','katana_dash','drone_capacity','prism_spectrum','prism_overload','orbit_unlock','vacuum_unlock','circuit_unlock','burrower_unlock','freeze_rockets_unlock','rail_lance_unlock','napalm_unlock','cryospray_unlock'].map(id=>window.__game.upgrades.levelOf(id))),[1,1,1,6,1,1,1,1,1,1,1,1,1]);
   const mutations=[];
   const roster=[
@@ -86,6 +88,8 @@ fs.mkdirSync(artifacts, { recursive: true });
     ['katana','gale_edge'],
     ['flamethrower','napalm_garden'],
     ['flamethrower','cryospray'],
+    ['shuriken','fractal_star'],
+    ['shuriken','razor_bloom'],
   ];
   for(const [weapon,mutation] of roster) {
    await activate(weapon,mutation);
@@ -116,6 +120,8 @@ fs.mkdirSync(artifacts, { recursive: true });
     else if(m==='gale_edge')ready=c.bullets.items.some(b=>b.active&&b.gale);
     else if(m==='napalm_garden')ready=c.napalm.totalPlaced>0;
     else if(m==='cryospray')ready=c.freeze.activeFrozenCells>0;
+    else if(m==='fractal_star')ready=c.shuriken.items.some(s=>s.active&&s.mini);
+    else if(m==='razor_bloom')ready=c.shuriken.items.some(s=>s.active&&s.stuck&&s.kind==='razor'&&s.fuse<s.maxFuse*0.6);
     if(ready)g.paused=true;return ready;
    },mutation);
    assert.equal(await page.evaluate(()=>window.__game.soldiers[0].mutation),mutation);
@@ -125,7 +131,7 @@ fs.mkdirSync(artifacts, { recursive: true });
    assert.equal(await page.evaluate(()=>window.__game.save.data.loadouts[0].mutation),null);
    await page.evaluate(()=>window.__game.openUpgrades());
   }
-  assert.equal(mutations.length,15);
+  assert.equal(mutations.length,17);
   const live=[];
   for(const [weapon,mutation] of [['squelch',null],['pistol','drone_shepherd'],['sniper_rifle','chromatic_prism'],['katana',null]]) {
    await activate(weapon,mutation);

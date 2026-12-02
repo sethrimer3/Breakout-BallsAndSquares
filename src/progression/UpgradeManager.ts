@@ -99,6 +99,9 @@ export class UpgradeManager {
     if (def.branch === "flamethrower" && def.id !== "flame_unlock") {
       if (this.levelOf("flame_unlock") === 0) return false;
     }
+    if (def.branch === "shuriken" && def.id !== "shuriken_unlock") {
+      if (this.levelOf("shuriken_unlock") === 0) return false;
+    }
     if (def.branch === "grenade" && def.id !== "grenade_unlock") {
       if (this.levelOf("grenade_unlock") === 0) return false;
     }
@@ -206,7 +209,8 @@ export class UpgradeManager {
       (weapon === "rocket_launcher" && st.rocketUnlocked) ||
       (weapon === "sniper_rifle" && st.sniperUnlocked) ||
       (weapon === "katana" && st.katanaUnlocked) ||
-      (weapon === "flamethrower" && st.flameUnlocked);
+      (weapon === "flamethrower" && st.flameUnlocked) ||
+      (weapon === "shuriken" && st.shurikenUnlocked);
     if (!weaponUnlocked) return { ok: false, reason: "locked_weapon" };
     if (weapon !== "pistol") {
       for (let i = 0; i < this.save.data.loadouts.length; i++) {
