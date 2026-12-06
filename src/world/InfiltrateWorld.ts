@@ -262,10 +262,11 @@ export class InfiltrateWorld {
         !damaged && hash2(section * 9 + Math.floor(col / 4), Math.floor(row / 4), this.seed + 61) < 0.16);
       w.doorId[i] = 0;
       const cx = this.cx(a, c), cy = this.cy(a, c);
-      w.health[i] = solid ? w.maxHealthAt(cx, cy) : 0;
       if (material === MAT.door && source.doorId[from]) {
-        this.streamDoor(source.doors[source.doorId[from] - 1], a, c, i, Math.min(4, tier));
+        const template = source.doors[source.doorId[from] - 1];
+        this.streamDoor(template, a, c, i, template.access ? template.tier : Math.min(4, tier));
       }
+      w.health[i] = solid ? w.maxHealthAt(cx, cy) : 0;
       for (let sy = 0; sy < 2; sy++) for (let sx = 0; sx < 2; sx++) {
         const sub = (cy * 2 + sy) * w.subWidth + cx * 2 + sx;
         const original = (row * 2 + (this.axis === "x" ? sy : sx)) * source.subWidth + col * 2 + (this.axis === "x" ? sx : sy);
@@ -285,7 +286,7 @@ export class InfiltrateWorld {
     const x = this.cx(a, c), y = this.cy(a, c);
     let door = this.streamedDoors.get(template.id);
     if (!door) {
-      door = { id: this.world.doors.length + 1, tier, cells: [], open: false, x0: x, x1: x, y0: y, y1: y };
+      door = { id: this.world.doors.length + 1, tier, cells: [], open: false, x0: x, x1: x, y0: y, y1: y, access: template.access };
       this.streamedDoors.set(template.id, door);
       this.world.doors.push(door);
     }

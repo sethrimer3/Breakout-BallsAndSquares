@@ -118,6 +118,8 @@ export interface Door {
    * keycard opens it. `to` is the world beyond (0 = sealed for good).
    */
   gate?: { to: number; side: "east" | "west" | "north" | "south" };
+  /** An Infiltrate access bulkhead: keeps its own tier instead of the terrain's. */
+  access?: boolean;
   cells: number[];
   open: boolean;
   /** Inclusive cell bounds. */
