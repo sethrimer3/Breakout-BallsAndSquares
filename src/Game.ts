@@ -785,7 +785,7 @@ export class Game {
         this.particles.spawn(PKind.Burst, s.x, s.y, 0, 0, 0.1, 6, 0x83ecff, 6);
       },
       onDashImpact: (s, nx, ny, cx, cy) => this.onInfiltrateDash(s, nx, ny, cx, cy),
-    });
+    }, INFILTRATE.startCell);
     this.growth.reset();
     this.terrain.rebuildAll();
     this.resetRunState();
@@ -824,9 +824,10 @@ export class Game {
     if (!inf) return;
     this.combat.onSoldierBounce(s, nx, ny);
     const dmg = (this.stats.damage + this.stats.globalDamageBonus + s.mods.damageBonus) * SQUAD.ramMult;
-    const a = inf.alongOf(cx, cy), c = inf.crossOf(cx, cy);
+    // The struck cell and its neighbors across the dash direction.
+    const sideX = Math.abs(nx) >= Math.abs(ny) ? 0 : 1, sideY = 1 - sideX;
     for (let k = -1; k <= 1; k++) {
-      const tx = inf.cx(a, c + k), ty = inf.cy(a, c + k);
+      const tx = cx + sideX * k, ty = cy + sideY * k;
       if (!this.world.inBounds(tx, ty) || !this.world.anySolidInCell(tx, ty)) continue;
       const res = this.world.damage(tx, ty, dmg, true, -nx, -ny);
       if (res > 0) this.onImpact((tx + 0.5) * this.world.cellSize, (ty + 0.5) * this.world.cellSize, nx, ny, tx, ty, res, false, s.id);

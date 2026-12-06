@@ -25,9 +25,9 @@ export const INFILTRATE = {
   /** Zoom the corridor width is sized for (CSS px per world unit). */
   targetZoom: 2,
   /** Where the squad lands, cells from the back edge of the strip. */
-  startCell: 14,
+  startCell: 22,
   /** Open landing pocket length (cells) at the very start of a run. */
-  landingCells: 10,
+  landingCells: 12,
   /** Initial Blight wall depth (cells) at the back edge. */
   initialBlight: 3,
   /** Cells generated ahead of the lead soldier. */
@@ -44,12 +44,12 @@ export const INFILTRATE = {
   /** Ambient light: a touch brighter than the lab so streaming terrain reads. */
   ambientRgb: [92, 86, 90] as const,
   /** Value-noise cave threshold: below this a cell is open. */
-  caveThreshold: 0.36,
+  caveThreshold: 0.4,
   /** Crystal seam odds per solid cell. */
   crystalChance: 0.012,
   blight: {
     /** Wall speed (cells per second) when it wakes up. */
-    baseSpeed: 0.55,
+    baseSpeed: 0.35,
     /** Extra speed per second of run time after the grace period. */
     rampPerSecond: 0.006,
     /** Wall farther behind the squad than this starts to catch up. */

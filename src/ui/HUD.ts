@@ -283,7 +283,7 @@ export class HUD {
     this.growthSurgeEl.style.width = "0%";
     let stageClass = "stage-creeping", stageLabel = `WALL ${Math.round(gap)}m BEHIND`;
     if (grace > 0) { stageClass = "stage-dormant"; stageLabel = `GRACE ${grace.toFixed(0)}S`; }
-    else if (danger > 0.8) { stageClass = "stage-critical"; stageLabel = "SQUISHED!!"; }
+    else if (danger > 0.8) { stageClass = "stage-critical"; stageLabel = "WALL CLOSING IN!"; }
     else if (danger > 0.5) stageClass = "stage-surging";
     this.growthRateEl.textContent = `${game.wallSpeed.toFixed(1)} /S`;
     const growthClass = `growth-meter ${stageClass}`;
