@@ -4,10 +4,13 @@ import { SaveManager, type StorageLike } from "../src/progression/SaveManager";
 import { needsSpecial, SPECIAL_UNLOCKS } from "../src/progression/specialUnlocks";
 import { BlightWardenSystem } from "../src/systems/BlightWardens";
 import { SpecialUpgradeSystem } from "../src/systems/SpecialUpgrades";
-import { collapseStrength } from "../src/world/InfiltrateLab";
-import { INFILTRATE_MILESTONES, nextInfiltrateMilestone } from "../src/world/InfiltrateMilestones";
+import { collapseStrength, infiltrateSectionKind } from "../src/world/InfiltrateLab";
+import {
+  CHECKPOINT_DOOR, INFILTRATE_CHECKPOINTS, INFILTRATE_MILESTONES, INFILTRATE_SECTION_CELLS, nextInfiltrateMilestone,
+} from "../src/world/InfiltrateMilestones";
 import { InfiltrateWorld, type InfiltrateAxis } from "../src/world/InfiltrateWorld";
 import { MAT, PixelWorld } from "../src/world/PixelWorld";
+import { DoorSystem } from "../src/world/DoorSystem";
 
 function strip(axis: InfiltrateAxis = "x", band = 40, claims: string[] = []) {
   const w = new PixelWorld({
@@ -74,7 +77,9 @@ describe("streamed Infiltrate lab", () => {
     for (let k = 0; k < queue.length; k++) {
       const [a, c] = queue[k];
       const i = inf.idx(a, c);
-      if (seen.has(i) || w.anySolidInCell(inf.cx(a, c), inf.cy(a, c))) continue;
+      // Access bulkheads are the one intended block: walk through them.
+      const access = w.mat[i] === MAT.door && w.doors[w.doorId[i] - 1]?.access;
+      if (seen.has(i) || !access && w.anySolidInCell(inf.cx(a, c), inf.cy(a, c))) continue;
       seen.add(i);
       visitedSlices.add(a);
       if (a > first) queue.push([a - 1, c]);
@@ -126,5 +131,56 @@ describe("streamed Infiltrate lab", () => {
       });
     };
     for (let d = 380; d < 610; d++) expect(features(x, d)).toEqual(features(y, d));
+  });
+
+  it.each([["x", 28], ["y", 44]] as const)("seals tier 2 and tier 3 keycard vaults behind full-width access bulkheads (%s, width %s)", (axis, band) => {
+    const { w, inf } = strip(axis, band);
+    while (inf.ensureAhead(490)) { /* stream past both checkpoints */ }
+    expect(INFILTRATE_CHECKPOINTS.map((cp) => cp.tier)).toEqual([2, 3]);
+    for (const cp of INFILTRATE_CHECKPOINTS) {
+      const start = cp.section * INFILTRATE_SECTION_CELLS + CHECKPOINT_DOOR.x0;
+      const door = w.doors.find((d) => d.access && d.tier === cp.tier)!;
+      expect(door).toBeDefined();
+      expect(door.cells).toHaveLength(CHECKPOINT_DOOR.layers * inf.band);
+      expect(CHECKPOINT_DOOR.layers).toBeGreaterThanOrEqual(5);
+      // Every cross line of every layer is door: no way around it.
+      for (let layer = 0; layer < CHECKPOINT_DOOR.layers; layer++) {
+        for (let c = inf.c0; c <= inf.c1; c++) {
+          const i = inf.idx(start + layer - inf.offset, c);
+          expect(w.mat[i]).toBe(MAT.door);
+          expect(w.doorId[i]).toBe(door.id);
+          expect(w.health[i]).toBe(w.maxHealthAt(inf.cx(start + layer, c), inf.cy(start + layer, c)));
+        }
+      }
+      // The keycard's gold block sits right behind it, before the next section.
+      const spot = w.upgradeSpots.find((s) => s.id === cp.id)!;
+      const along = inf.distanceAt(inf.alongOf(spot.cx, spot.cy));
+      expect(along).toBeGreaterThan(start + CHECKPOINT_DOOR.layers);
+      expect(along).toBeLessThan((cp.section + 1) * INFILTRATE_SECTION_CELLS);
+      expect(SPECIAL_UNLOCKS[cp.id]).toBe(`keycard_t${cp.tier}`);
+    }
+    // Tier 2 bulkhead cells are tier 2 doors: 75 HP each, not terrain tier.
+    const t2 = w.doors.find((d) => d.access && d.tier === 2)!;
+    const i = t2.cells[0], x = i % w.width;
+    expect(w.health[i]).toBe(w.maxHealthAt(x, (i - x) / w.width));
+  });
+
+  it("opens a whole bulkhead with one keycard hit once the card is owned", () => {
+    const { w, inf } = strip("x", 32);
+    while (inf.ensureAhead(300)) { /* stream to the tier 2 checkpoint */ }
+    const door = w.doors.find((d) => d.access && d.tier === 2)!;
+    const doors = new DoorSystem(w);
+    w.keycardTier = 1;
+    expect(doors.tryOpen(door)).toBe(false);
+    w.keycardTier = 2;
+    expect(doors.tryOpen(door)).toBe(true);
+    for (let t = 0; t < 40; t++) doors.update(0.25);
+    expect(door.cells.every((cell) => w.health[cell] === 0)).toBe(true);
+  });
+
+  it("mixes office, great hall and cell block floor plans", () => {
+    const kinds = Array.from({ length: 120 }, (_, k) => infiltrateSectionKind(k, INFILTRATE_WORLD_SEED));
+    for (const kind of ["offices", "atrium", "cells", "checkpoint"] as const) expect(kinds).toContain(kind);
+    expect(kinds.some((kind, k) => kind === "atrium" && kinds[k + 1] === "atrium")).toBe(false);
   });
 });

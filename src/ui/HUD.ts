@@ -1,4 +1,4 @@
-import { nextInfiltrateMilestone } from "../world/InfiltrateMilestones";
+import { INFILTRATE_CHECKPOINTS, nextInfiltrateMilestone } from "../world/InfiltrateMilestones";
 import { exoticMatterIcon } from "./exoticMatterIcon";
 import type { IndicatorRect } from "../rendering/SoldierIndicatorLayout";
 import { deploymentLegend } from "./deploymentStatus";
@@ -390,7 +390,9 @@ export class HUD {
     this.boxes.milestone.classList.toggle("hidden", !inf);
     if (inf) {
       const next = nextInfiltrateMilestone(inf.leadDistance, game.save.data.infiltrateClaims);
-      this.fields.milestone.textContent = next ? `${Math.ceil(next.distance - inf.leadDistance)} CELLS` : "—";
+      const access = next && INFILTRATE_CHECKPOINTS.find((cp) => cp.id === next.id);
+      const cells = next ? `${Math.ceil(next.distance - inf.leadDistance)} CELLS` : "—";
+      this.fields.milestone.textContent = access ? `T${access.tier} DOOR · ${cells}` : cells;
     }
     this.fields.soldiers.textContent = `${alive} / +${game.reserves}`;
 
