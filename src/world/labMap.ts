@@ -687,7 +687,7 @@ export function buildAuthoredLayout(frame: LabFrame, blueprint: Blueprint = worl
       group: b.group,
     });
   }
-  corridors.push(...placeHalls(frame, blueprint, rooms).map((seg) => {
+  corridors.push(...placeHalls(frame, blueprint, rooms, def.blueprint, def.seed).map((seg) => {
     seg.zone = zoneAt((seg.x0 + seg.x1) >> 1, (seg.y0 + seg.y1) >> 1);
     return seg;
   }));
@@ -752,9 +752,7 @@ interface HallPlan {
  * Hallway ends at junctions are trimmed or stretched to exactly cover the
  * hallways they meet, so corners are square and widths never leave nubs.
  */
-function placeHalls(frame: LabFrame, blueprint: Blueprint, rooms: LabRoom[]): LabCorridorSegment[] {
-  const def = frame.def;
-  const lines = def.blueprint;
+export function placeHalls(frame: Pick<LabFrame, "x0" | "y0">, blueprint: Blueprint, rooms: LabRoom[], lines: readonly string[], seed: number): LabCorridorSegment[] {
   const mid = (CHAR_CELLS - 1) / 2;
   const charX = (c: number): number => frame.x0 + c * CHAR_CELLS;
   const charY = (r: number): number => frame.y0 + r * CHAR_CELLS;
@@ -777,14 +775,14 @@ function placeHalls(frame: LabFrame, blueprint: Blueprint, rooms: LabRoom[]): La
       : { x0: across - halfLo, x1: across + halfHi, y0: lo, y1: hi };
 
   const plans: HallPlan[] = blueprint.halls.map((h) => {
-    const roll = hash2(h.line * 3 + (h.axis === "h" ? 0 : 1), h.from, def.seed + 5);
+    const roll = hash2(h.line * 3 + (h.axis === "h" ? 0 : 1), h.from, seed + 5);
     const width = 3 + Math.floor(roll * 3);
     const halfLo = Math.floor((width - 1) / 2);
     const halfHi = width - 1 - halfLo;
     return {
       h, width, halfLo, halfHi,
-      wallThickness: 1 + Math.floor(hash2(h.from, h.line, def.seed + 9) * 2),
-      rubble: hash2(h.to, h.line, def.seed + 13) < FACILITY.rubbleCorridorChance,
+      wallThickness: 1 + Math.floor(hash2(h.from, h.line, seed + 9) * 2),
+      rubble: hash2(h.to, h.line, seed + 13) < FACILITY.rubbleCorridorChance,
       across: acrossOrigin(h, h.line) + mid,
       lo: alongCell(h, h.from) - halfLo,
       hi: alongCell(h, h.to) + halfHi,

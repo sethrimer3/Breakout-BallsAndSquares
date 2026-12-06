@@ -6,6 +6,7 @@ import type { BulletTargets } from "./CombatSystem";
 /** Ceiling fixtures are bullet targets, not obstacles for soldiers or air. */
 export class RoomFixtures implements BulletTargets {
   private ids: Int32Array;
+  private readonly occupied: number[] = [];
   private hit = makeRayHit();
   private selected: RoomLight | null = null;
   private ignored?: ReadonlySet<object>;
@@ -20,14 +21,22 @@ export class RoomFixtures implements BulletTargets {
     });
   }
   reset(): void {
-    this.ids.fill(0); this.selected = null;
-    this.world.roomLights.forEach((l, index) => {
-      if (l.kind === LIGHT_KIND.wash || l.kind === LIGHT_KIND.blight || l.destroyed) return;
-      for (let y = l.y0; y <= l.y1; y++) for (let x = l.x0; x <= l.x1; x++) {
-        if (this.world.inBounds(x, y)) this.ids[y * this.world.width + x] = index + 1;
-      }
-    });
+    for (const cell of this.occupied) this.ids[cell] = 0;
+    this.occupied.length = 0;
+    this.selected = null;
+    this.world.roomLights.forEach((light, index) => this.add(light, index));
   }
+
+  add(light: RoomLight, index: number): void {
+    if (light.kind === LIGHT_KIND.wash || light.kind === LIGHT_KIND.blight || light.destroyed) return;
+    for (let y = light.y0; y <= light.y1; y++) for (let x = light.x0; x <= light.x1; x++) {
+      if (!this.world.inBounds(x, y)) continue;
+      const cell = y * this.world.width + x;
+      if (!this.ids[cell]) this.occupied.push(cell);
+      this.ids[cell] = index + 1;
+    }
+  }
+
   solidAt(x: number, y: number): boolean {
     if (!this.world.inBounds(x, y)) return false;
     const i = y * this.world.width + x;

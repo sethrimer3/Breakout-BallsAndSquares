@@ -181,45 +181,64 @@ export class BlightWardenSystem implements BulletTargets {
     this.spits = [];
     this.guards.clear();
     this.selected = null;
-    for (const b of blocks) {
-      if (b.broken) continue;
-      const hx = (b.x0 + b.x1) / 2;
-      const hy = (b.y0 + b.y1) / 2;
-      const tier = Math.max(1, this.world.fillTierAt(b.cx, b.cy));
-      const hp = wardenHealth(tier);
-      const posts = this.guardPosts(hx, hy);
-      for (let k = 0; k < WARDEN.perBlock; k++) {
-        const [px, py] = posts[k];
-        const a = Math.atan2(py - hy, px - hx);
-        this.wardens.push({
-          id: nextId++,
-          blockId: b.id,
-          homeX: hx,
-          homeY: hy,
-          x: px,
-          y: py,
-          vx: 0,
-          vy: 0,
-          postX: px,
-          postY: py,
-          tier,
-          hp,
-          maxHp: hp,
-          alive: true,
-          state: "guard",
-          timer: 0,
-          lungeCd: 1 + k * 0.7,
-          spitCd: 1.5 + k * 1.1,
-          biteCd: 0,
-          aggro: 0,
-          hurt: 0,
-          facing: a,
-          phase: this.rand() * 10,
-          struck: new Set(),
-        });
-      }
-      this.guards.set(b.id, WARDEN.perBlock);
+    for (const b of blocks) this.guard(b);
+  }
+
+  guard(b: SpecialBlock): void {
+    if (b.broken || this.guards.has(b.id)) return;
+    const hx = (b.x0 + b.x1) / 2;
+    const hy = (b.y0 + b.y1) / 2;
+    const tier = Math.max(1, this.world.fillTierAt(b.cx, b.cy));
+    const hp = wardenHealth(tier);
+    const posts = this.guardPosts(hx, hy);
+    for (let k = 0; k < WARDEN.perBlock; k++) {
+      const [px, py] = posts[k];
+      const a = Math.atan2(py - hy, px - hx);
+      this.wardens.push({
+        id: nextId++,
+        blockId: b.id,
+        homeX: hx,
+        homeY: hy,
+        x: px,
+        y: py,
+        vx: 0,
+        vy: 0,
+        postX: px,
+        postY: py,
+        tier,
+        hp,
+        maxHp: hp,
+        alive: true,
+        state: "guard",
+        timer: 0,
+        lungeCd: 1 + k * 0.7,
+        spitCd: 1.5 + k * 1.1,
+        biteCd: 0,
+        aggro: 0,
+        hurt: 0,
+        facing: a,
+        phase: this.rand() * 10,
+        struck: new Set(),
+      });
     }
+    this.guards.set(b.id, WARDEN.perBlock);
+  }
+
+  shift(dx: number, dy: number, blocks: readonly SpecialBlock[]): void {
+    const cs = this.world.cellSize;
+    const ids = new Set(blocks.map((block) => block.id));
+    for (const id of this.guards.keys()) if (!ids.has(id)) this.guards.delete(id);
+    this.wardens = this.wardens.filter((w) => {
+      if (!ids.has(w.blockId)) return false;
+      w.x -= dx * cs; w.homeX -= dx * cs; w.postX -= dx * cs;
+      w.y -= dy * cs; w.homeY -= dy * cs; w.postY -= dy * cs;
+      return true;
+    });
+    this.spits = this.spits.filter((spit) => {
+      spit.x -= dx * cs; spit.y -= dy * cs;
+      return spit.x >= 0 && spit.y >= 0;
+    });
+    this.selected = null;
   }
 
   /**

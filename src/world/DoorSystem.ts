@@ -1,5 +1,5 @@
 import { FACILITY } from "../config";
-import type { Door, PixelWorld } from "./PixelWorld";
+import { MAT, type Door, type PixelWorld } from "./PixelWorld";
 
 export interface DoorEvents {
   onOpen?(door: Door): void;
@@ -30,6 +30,19 @@ export class DoorSystem {
     this.pendingCell.length = 0;
     this.pendingAt.length = 0;
     this.time = 0;
+  }
+
+  shift(dx: number, dy: number): void {
+    const { width } = this.world;
+    let keep = 0;
+    for (let k = 0; k < this.pendingCell.length; k++) {
+      const i = this.pendingCell[k];
+      const x = i % width - dx, y = Math.floor(i / width) - dy;
+      if (!this.world.inBounds(x, y)) continue;
+      this.pendingCell[keep] = y * width + x;
+      this.pendingAt[keep++] = this.pendingAt[k];
+    }
+    this.pendingCell.length = this.pendingAt.length = keep;
   }
 
   /** Open `door` if the squad's keycard covers its tier. */
@@ -71,7 +84,7 @@ export class DoorSystem {
         keep++;
         continue;
       }
-      if (w.health[i] > 0) {
+      if (w.health[i] > 0 && (!w.tierMap || w.mat[i] === MAT.door)) {
         const cx = i % w.width;
         w.setCell(cx, (i - cx) / w.width, 0, "set");
       }

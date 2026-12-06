@@ -130,6 +130,16 @@ export class SentrySystem {
     this.sentries = this.world.sentrySpots.map((spot) => new Sentry(spot));
   }
 
+  add(spot: SentrySpot): void {
+    this.sentries.push(new Sentry(spot));
+  }
+
+  retainStreamed(): void {
+    const alive = new Set(this.world.sentrySpots);
+    this.sentries = this.sentries.filter((sentry) => alive.has(sentry.spot));
+    for (const sentry of this.sentries) sentry.hasTarget = false;
+  }
+
   update(dt: number, soldiers: readonly Soldier[], fire: SentryFire): void {
     for (const s of this.sentries) {
       if (!s.awake) {

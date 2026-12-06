@@ -37,7 +37,7 @@ import { UPGRADE_BY_ID } from "./progression/UpgradeDefinitions";
 import { FireSystem } from "./systems/FireSystem";
 import { Input } from "./systems/Input";
 import { LightingSystem, makeLitCells, type LitCells, type MuzzleLight } from "./systems/LightingSystem";
-import { PhysicsSystem, circleIsClear, findClearDeployPoint, findSpawnPoint, hasCircleLineOfSight } from "./systems/PhysicsSystem";
+import { PhysicsSystem, circleIsClear, findClearDeployPoint, findSpawnPoint, hasCircleLineOfSight, hasLineOfSight } from "./systems/PhysicsSystem";
 import { RunStats } from "./systems/RunStats";
 import { HUD } from "./ui/HUD";
 import { DebugOverlay } from "./ui/DebugOverlay";
@@ -59,8 +59,8 @@ import { LabProgress } from "./world/LabProgress";
 import { gateGeometry, labWorld, LAB_WORLD_COUNT, sectorCount, sectorSpawnCell, sectorAtCell, type LabWorldDef } from "./world/labMap";
 import type { Door } from "./world/PixelWorld";
 import type { GameMode, LabWorldProgress } from "./progression/SaveManager";
-import { bandCellsFor, INFILTRATE, InfiltrateWorld, type InfiltrateAxis } from "./world/InfiltrateWorld";
-import { InfiltrateSquad, SQUAD } from "./systems/InfiltrateSquad";
+import { bandCellsFor, INFILTRATE, InfiltrateWorld, milestoneGeneratorKey, type InfiltrateAxis } from "./world/InfiltrateWorld";
+import { engagementRange, InfiltrateSquad, SQUAD, type SquadTarget } from "./systems/InfiltrateSquad";
 import { worldOfTier } from "./world/tierEconomy";
 
 export type Flash = MuzzleLight;
@@ -776,7 +776,8 @@ export class Game {
     const vh = this.canvas.clientHeight || window.innerHeight || 1;
     const axis: InfiltrateAxis = vw >= vh ? "x" : "y";
     const band = bandCellsFor(axis === "x" ? vh : vw, this.world.cellSize);
-    const inf = new InfiltrateWorld(this.world, axis, band);
+    const inf = new InfiltrateWorld(this.world, axis, band, undefined,
+      this.save.data.infiltrateClaims, this.labSave.destroyedGenerators);
     inf.reset();
     this.infiltrate = inf;
     this.worldIsInfiltrate = true;
@@ -785,11 +786,14 @@ export class Game {
         this.particles.spawn(PKind.Burst, s.x, s.y, 0, 0, 0.1, 6, 0x83ecff, 6);
       },
       onDashImpact: (s, nx, ny, cx, cy) => this.onInfiltrateDash(s, nx, ny, cx, cy),
+      vaultTarget: (s) => this.infiltrateVaultTarget(s),
     }, INFILTRATE.startCell);
     this.growth.reset();
     this.terrain.rebuildAll();
     this.resetRunState();
     this.wallSpeed = 0;
+    this.exoticBursts.reset();
+    this.resetFacility();
     this.applyInfiltrateStats();
     const cs = this.world.cellSize;
     const n = this.reserves;
@@ -841,6 +845,23 @@ export class Game {
     }
   }
 
+  private infiltrateVaultTarget(s: Soldier): SquadTarget | null {
+    const cs = this.world.cellSize;
+    let best = (Math.min(16 * cs, engagementRange(s, cs) * 1.4)) ** 2;
+    let target: SquadTarget | null = null;
+    const consider = (x: number, y: number): void => {
+      const distance = (x - s.x) ** 2 + (y - s.y) ** 2;
+      if (distance >= best || !hasLineOfSight(this.world, s.x, s.y, x, y)) return;
+      best = distance;
+      target = { x, y, kind: "vault" };
+    };
+    for (const warden of this.wardens.wardens) if (warden.alive) consider(warden.x, warden.y);
+    for (const b of this.specials.blocks) {
+      if (!b.broken && !this.wardens.isGuarded(b.id)) consider((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    }
+    return target;
+  }
+
   /** The Blight wall grew into cell (cx, cy): any soldier caught there is squished. */
   private squishAt(cx: number, cy: number): void {
     const cs = this.world.cellSize;
@@ -869,7 +890,12 @@ export class Game {
       lead = Math.max(lead, inf.along(s.x, s.y) / cs);
     }
     if (anyAlive) {
-      inf.ensureAhead(lead, (cx, cy) => this.world.notifyCell(cx, cy));
+      const w = this.world;
+      const fixtures = w.roomLights.length, sentries = w.sentrySpots.length, spots = w.upgradeSpots.length;
+      inf.ensureAhead(lead, (cx, cy) => w.notifyCell(cx, cy));
+      for (let i = fixtures; i < w.roomLights.length; i++) this.fixtures.add(w.roomLights[i], i);
+      for (let i = sentries; i < w.sentrySpots.length; i++) this.sentries.add(w.sentrySpots[i]);
+      for (let i = spots; i < w.upgradeSpots.length; i++) this.wardens.guard(this.specials.add(w.upgradeSpots[i]));
       const walked = Math.max(0, Math.floor(inf.distanceAt(lead) - INFILTRATE.startCell));
       if (walked > this.runStats.maxDepth) this.runStats.maxDepth = walked;
     }
@@ -892,6 +918,11 @@ export class Game {
     this.combat.drones.update(dt);
     this.combat.laser.update(dt);
     this.combat.updateTurrets(dt);
+    this.doors.update(dt);
+    this.glass.update(dt);
+    this.sentries.update(dt, this.soldiers, (x, y, dx, dy, dmg) => this.combat.fireTurretShot(0, x, y, dx, dy, dmg));
+    this.wardens.update(dt, this.soldiers);
+    this.specials.update(dt);
     this.growthRate = this.wallSpeed;
     this.runStats.recordSampleIfDue(this.growthRate);
     this.particles.update(dt);
@@ -936,6 +967,14 @@ export class Game {
       }
     }
     this.squad?.shift(dx, dy);
+    const cx = inf.axis === "x" ? shift : 0, cy = inf.axis === "y" ? shift : 0;
+    this.specials.shift(cx, cy);
+    this.wardens.shift(cx, cy, this.specials.blocks);
+    this.sentries.retainStreamed();
+    this.doors.shift(cx, cy);
+    this.glass.shift(cx, cy);
+    this.fixtures.reset();
+    this.exoticBursts.reset();
     this.loot.shift(dx, dy);
     this.camera.x -= dx;
     this.camera.y -= dy;
@@ -1825,7 +1864,7 @@ export class Game {
       this.runStats.pixelsDestroyed++;
       this.checkSecondaryCharge(ownerId);
       const depth = this.world.depthOf(cx, cy);
-      if (depth > this.runStats.maxDepth) this.runStats.maxDepth = depth;
+      if (!this.infiltrate && depth > this.runStats.maxDepth) this.runStats.maxDepth = depth;
       const zone = this.world.zoneAt(cx, cy);
       const blockLoot = this.terrainLoot(cx, cy, zone);
       const lootKind = blockLoot.kind;
@@ -1872,26 +1911,27 @@ export class Game {
   private onGeneratorDestroyed(cx: number, cy: number): void {
     const destroyedCore = this.world.checkCoreDestroyedAt(cx, cy);
     if (!destroyedCore) return;
-    const id = generatorKey(destroyedCore);
+    const id = destroyedCore.milestone ? milestoneGeneratorKey(destroyedCore.milestone) : generatorKey(destroyedCore);
     const destroyed = this.labSave.destroyedGenerators ??= {};
     if (id in destroyed) return;
     // The DNA goes straight into the wallet so it can never be missed; the
     // strand and pixel burst below are only for show.
     destroyed[id] = true;
     this.save.data.exoticMatter++;
-    this.labCheckT = 0;
-    this.updateLabProgress(0);
+    if (!this.infiltrate) {
+      this.labCheckT = 0;
+      this.updateLabProgress(0);
+    }
     this.save.save();
 
     const cs = this.world.cellSize;
     const blockLoot = this.terrainLoot(cx, cy, this.world.zoneAt(cx, cy));
     const lootKind = blockLoot.kind;
     const small = destroyedCore.size === 1;
-    this.growth.reduceBlightTimer(
-      this.runStats.time,
-      this.stats.coreTimeReduction * (small ? FACILITY.smallCoreTimeMult : 1),
-    );
-    this.growthRate = this.growth.rate;
+    if (!this.infiltrate) {
+      this.growth.reduceBlightTimer(this.runStats.time, this.stats.coreTimeReduction * (small ? FACILITY.smallCoreTimeMult : 1));
+      this.growthRate = this.growth.rate;
+    }
     // Center of the core: the shared corner of a 2×2 core, the middle of a 1×1 generator.
     const coreWx = (destroyedCore.cx + destroyedCore.size / 2) * cs;
     const coreWy = (destroyedCore.cy + destroyedCore.size / 2) * cs;
@@ -2246,10 +2286,14 @@ export class Game {
    * upgrade tree, see progression/specialUnlocks.ts), and celebrate.
    */
   private grantSpecialUpgrade(id: string, soldier: Soldier): void {
-    const list = this.labSave.specials;
-    if (!list.includes(id)) {
-      list.push(id);
-      this.save.save();
+    if (this.infiltrate) {
+      if (!this.save.claimInfiltrateMilestone(id)) return;
+    } else {
+      const list = this.labSave.specials;
+      if (!list.includes(id)) {
+        list.push(id);
+        this.save.save();
+      }
     }
     const unlock = SPECIAL_UNLOCKS[id];
     const label = unlock ? UPGRADE_BY_ID[unlock].name.replace(/^Unlock /, "") : "Special Upgrade";

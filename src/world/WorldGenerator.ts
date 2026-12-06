@@ -572,7 +572,7 @@ function forRect(world: PixelWorld, x0: number, y0: number, x1: number, y1: numb
   }
 }
 
-function paintWallRect(
+export function paintWallRect(
   world: PixelWorld,
   x0: number,
   y0: number,
@@ -615,7 +615,7 @@ function paintWallCorridor(
   }
 }
 
-function clearWallRect(world: PixelWorld, x0: number, y0: number, x1: number, y1: number): void {
+export function clearWallRect(world: PixelWorld, x0: number, y0: number, x1: number, y1: number): void {
   const cx0 = Math.max(0, x0);
   const cy0 = Math.max(0, y0);
   const cx1 = Math.min(world.width - 1, x1);

@@ -8,6 +8,8 @@ import { coreCellMaxHealth, generatorCellHealth } from "./GeneratorTiers";
 export interface BlightCore {
   id: number;
   roomId: number;
+  /** Stable identity for a generator inside an Infiltrate milestone vault. */
+  milestone?: string;
   zone: 0 | 1 | 2;
   /** Top-left cell coordinates of the 2×2 blight core. */
   cx: number;
@@ -506,11 +508,19 @@ export class PixelWorld implements SolidQuery {
   }
 
   maxHealthAt(cx: number, cy: number): number {
-    if (this.inBounds(cx,cy) && this.boundary[cy*this.width+cx]) return 65535;
-    if (this.tierMap) return tierHealth(this.fillTierAt(cx, cy));
+    const inBounds = this.inBounds(cx, cy);
+    if (inBounds && this.boundary[cy * this.width + cx]) return 65535;
+    if (this.tierMap) {
+      const tier = this.fillTierAt(cx, cy);
+      const i = cy * this.width + cx;
+      const base = tierHealth(tier);
+      if (inBounds && this.mat[i] === MAT.glass) return Math.max(1, Math.ceil(base * FACILITY.glassHealthMult));
+      if (inBounds && this.coreId[i]) return generatorCellHealth(tier);
+      return base;
+    }
     if (this.labLayout?.frame) return this.labMaxHealthAt(cx, cy);
     const dist = this.distanceOf(cx, cy);
-    if (this.inBounds(cx, cy)) {
+    if (inBounds) {
       const i = cy * this.width + cx;
       const m = this.mat[i];
       if (m === MAT.door) {

@@ -1,3 +1,4 @@
+import { isInfiltrateMilestone } from "../world/InfiltrateMilestones";
 import { latentTree, type LatentLevels } from "./LatentAbilities";
 import { accessId, WEAPON_MARKETS } from "./BlackMarket";
 import { RENDER_QUALITIES, type RenderQuality } from "../rendering/RenderScale";
@@ -141,6 +142,7 @@ export interface SaveData {
   resourceBonusCarry: number[];
   biomass: number;
   lifetimePixels: number;
+  infiltrateClaims: string[];
   upgrades: Record<UpgradeId, number>;
   blackMarketPaths: Partial<Record<WeaponType, UpgradeId>>;
   upgradeSpent?: Partial<Record<UpgradeId, Partial<Record<"gold" | "crystals" | "greenCrystals" | "essence" | "biomass" | "exoticMatter", number>>>>;
@@ -235,6 +237,7 @@ export function defaultSaveData(): SaveData {
     resourceBonusCarry: [0, 0, 0, 0, 0],
     biomass: 0,
     lifetimePixels: 0,
+    infiltrateClaims: [],
     upgrades,
     upgradeSpent: {},
     blackMarketPaths: {},
@@ -376,6 +379,9 @@ export function sanitizeSaveData(raw: unknown): SaveData {
   const def = defaultSaveData();
   if (!raw || typeof raw !== "object") return def;
   const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj.infiltrateClaims)) {
+    def.infiltrateClaims = [...new Set(obj.infiltrateClaims.filter((id): id is string => typeof id === "string" && isInfiltrateMilestone(id)))];
+  }
 
   // Old saves carry a per-profile `seed`; maps are fixed now, so it is dropped.
   if (obj.speedrun && typeof obj.speedrun === "object") {
@@ -788,6 +794,13 @@ export class SaveManager {
     }
     this.activeSlot = this.readActiveSlot();
     this.data = this.loadSlot(this.activeSlot);
+  }
+
+  claimInfiltrateMilestone(id: string): boolean {
+    if (this.mode !== "infiltrate" || !isInfiltrateMilestone(id) || this.data.infiltrateClaims.includes(id)) return false;
+    this.data.infiltrateClaims.push(id);
+    this.save();
+    return true;
   }
 
   private freshSave(): SaveData {

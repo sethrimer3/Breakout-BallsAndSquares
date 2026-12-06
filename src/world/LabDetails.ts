@@ -239,7 +239,7 @@ function stateFor(decay: number): RoomState {
  * blight generator. Tanks either share their glass walls, so one break shatters
  * the whole row, or stand a cell apart.
  */
-function placeTanks(world: PixelWorld, r: LabRoom, rng: Rng): void {
+function placeTanks(world: PixelWorld, r: LabRoom, rng: Rng, inert = false): void {
   const shared = rng.next() < FACILITY.tankSharedWallChance;
   const stride = shared ? 2 : 4;
   const usable = r.size - TANK_MARGIN * 2;
@@ -268,10 +268,10 @@ function placeTanks(world: PixelWorld, r: LabRoom, rng: Rng): void {
           world.decor[i] = DECOR.glass;
         }
       }
-      if (specimens) {
+      if (specimens || inert) {
         const i = (ty + 1) * world.width + tx + 1;
         world.decor[i] = DECOR.fluid;
-        world.specimenSpots.push({ cx: tx + 1, cy: ty + 1, zone: r.zone });
+        if (!inert) world.specimenSpots.push({ cx: tx + 1, cy: ty + 1, zone: r.zone });
       } else {
         placeSmallGenerator(world, r, tx + 1, ty + 1);
       }
@@ -461,7 +461,7 @@ function overrunRoomWithBlight(world: PixelWorld, r: LabRoom, seed: number, core
 }
 
 /** Dress a generated maze. Call before cell health is computed from `wall`. */
-export function decorateLab(world: PixelWorld, layout: LabLayout): void {
+export function decorateLab(world: PixelWorld, layout: LabLayout, streamed = false): void {
   const seed = layout.seed;
   const rng = new Rng((seed ^ 0x2f6e2b1d) >>> 0 || 1);
   world.coreId.fill(0);
@@ -480,7 +480,7 @@ export function decorateLab(world: PixelWorld, layout: LabLayout): void {
   if (layout.frame) for (const r of layout.rooms) if (r.kind === "overrun" || r.kind === "blighted") overrunIds.add(r.id);
   // In a world the Blight has remade, nothing is clean any more.
   const rot = layout.frame?.def.alien ? FACILITY.alienDecay : 0;
-  for (const zRooms of layout.frame ? [] : byZone) {
+  for (const zRooms of layout.frame || streamed ? [] : byZone) {
     if (zRooms.length === 0) continue;
     const count = Math.max(1, Math.round(zRooms.length * 0.3));
     const startIdx = rng.int(zRooms.length);
@@ -510,8 +510,8 @@ export function decorateLab(world: PixelWorld, layout: LabLayout): void {
       if (room.kind !== "blighted") room.overrun = true;
     } else {
       paintRoomFloor(world, room, seed);
-      const tanks = layout.frame ? room.kind === "tanks" : rng.next() < FACILITY.tankRoomChance;
-      if (tanks) placeTanks(world, room, rng);
+      const tanks = layout.frame || streamed ? room.kind === "tanks" : rng.next() < FACILITY.tankRoomChance;
+      if (tanks) placeTanks(world, room, rng, streamed);
     }
     if (rng.next() < FACILITY.sentryRoomChance) placeSentry(world, room, rng);
   }

@@ -54,7 +54,7 @@ export function specialSpotFor(id: UpgradeId): string | undefined {
 
 /** True once the block at `spot` has been shattered and absorbed in any lab world. */
 export function specialFound(data: SaveData, spot: string): boolean {
-  return Object.values(data.lab.worlds).some((w) => w.specials.includes(spot));
+  return data.infiltrateClaims.includes(spot) || Object.values(data.lab.worlds).some((w) => w.specials.includes(spot));
 }
 
 /** True while `id` is still hidden in an unfound gold block. */

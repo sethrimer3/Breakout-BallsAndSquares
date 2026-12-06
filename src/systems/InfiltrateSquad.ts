@@ -87,7 +87,7 @@ export function engagementRange(s: Soldier, cellSize: number): number {
 export interface SquadTarget {
   x: number;
   y: number;
-  kind: "block" | "blight" | "focus" | "none";
+  kind: "block" | "blight" | "focus" | "vault" | "none";
 }
 
 interface SoldierState {
@@ -114,6 +114,7 @@ export interface SquadEvents {
   /** A dash hit a block: normal (nx, ny) points back toward the soldier. */
   onDashImpact?(s: Soldier, nx: number, ny: number, cx: number, cy: number): void;
   onDashStart?(s: Soldier): void;
+  vaultTarget?(s: Soldier): SquadTarget | null;
 }
 
 export interface FocusPoint {
@@ -314,6 +315,8 @@ export class InfiltrateSquad {
     let t = this.findTargets(s.x, s.y, st.lane, st.laneHalf);
     // A stretch with nothing left: help out anywhere in the zone.
     if (!t.block) t = this.findTargets(s.x, s.y, st.lane);
+    const vault = this.events.vaultTarget?.(s);
+    if (vault && Math.hypot(vault.x - s.x, vault.y - s.y) <= t.blightDist) return vault;
     if (t.blight && t.blightDist < t.blockDist) return t.blight;
     if (t.block) return t.block;
     // Nothing left in reach: head for the sweep line in this soldier's stretch.
@@ -352,6 +355,16 @@ export class InfiltrateSquad {
     // Stay behind the sweep line and clear of the wall.
     const inf = this.inf;
     const maxA = (this.sweepLine - 0.5) * cs, minA = (inf.maxFront() + 1.5) * cs;
+    const along = inf.along(s.x, s.y);
+    const targetAlong = inf.along(t.x, t.y);
+    // Sweep the side of an open hall while walking. Holding weapon range
+    // against nearby furniture would pin the squad even with open floor ahead.
+    if (t.kind === "block" && maxA - along >= 3 * cs && targetAlong < along + 2 * cs &&
+        this.clear(s.x + this.fx * cs, s.y + this.fy * cs, s.radius) &&
+        this.clear(s.x + this.fx * 2 * cs, s.y + this.fy * 2 * cs, s.radius)) {
+      gx = s.x + this.fx * 2 * cs;
+      gy = s.y + this.fy * 2 * cs;
+    }
     if (inf.axis === "x") gx = Math.max(minA, Math.min(maxA, gx));
     else gy = Math.max(minA, Math.min(maxA, gy));
     return { x: gx, y: gy };

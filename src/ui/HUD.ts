@@ -1,3 +1,4 @@
+import { nextInfiltrateMilestone } from "../world/InfiltrateMilestones";
 import { exoticMatterIcon } from "./exoticMatterIcon";
 import type { IndicatorRect } from "../rendering/SoldierIndicatorLayout";
 import { deploymentLegend } from "./deploymentStatus";
@@ -74,11 +75,13 @@ export class HUD {
       ["essence", "ESSENCE", "gold", UI_COLORS.essence],
       ["bank", "BANK", "gold", UI_COLORS.gold],
       ["depth", "DEPTH", "depth", UI_COLORS.neutral],
+      ["milestone", "NEXT VAULT", "gold", UI_COLORS.gold],
       ["soldiers", "SOLDIERS", "soldier", UI_COLORS.soldier],
     ];
     for (const [key, label, icon, color] of items) {
       const box = document.createElement("div");
       box.className = `hud-item hud-${key}`;
+      if (key === "milestone") box.classList.add("hidden");
       const l = document.createElement("span");
       l.className = "hud-label";
       l.innerHTML = key === "exotic" ? `${exoticMatterIcon()} ${label}` : key === "essence" ? `${essenceIcon(1)} ${label}` : `${sprite(icon, { color })} ${label}`;
@@ -383,6 +386,12 @@ export class HUD {
 
     this.fields.bank.textContent = game.bank.toLocaleString();
     this.fields.depth.textContent = `${s.maxDepth}`;
+    const inf = game.infiltrate;
+    this.boxes.milestone.classList.toggle("hidden", !inf);
+    if (inf) {
+      const next = nextInfiltrateMilestone(inf.leadDistance, game.save.data.infiltrateClaims);
+      this.fields.milestone.textContent = next ? `${Math.ceil(next.distance - inf.leadDistance)} CELLS` : "—";
+    }
     this.fields.soldiers.textContent = `${alive} / +${game.reserves}`;
 
     this.growthMeterEl.style.display = game.labDef.framework && !game.infiltrate ? "none" : "";

@@ -95,25 +95,41 @@ export class SpecialUpgradeSystem implements BulletTargets {
 
   /** Blocks for every spot in the current world that hasn't been collected. */
   reset(collected: readonly string[]): void {
-    const cs = this.world.cellSize;
-    const half = SPECIAL_UPGRADE.size / 2;
-    this.blocks = this.world.upgradeSpots
-      .filter((s) => !collected.includes(s.id))
-      .map((s) => ({
-        id: s.id,
-        cx: s.cx,
-        cy: s.cy,
-        x0: (s.cx + 0.5 - half) * cs,
-        y0: (s.cy + 0.5 - half) * cs,
-        x1: (s.cx + 0.5 + half) * cs,
-        y1: (s.cy + 0.5 + half) * cs,
-        hitsLeft: SPECIAL_UPGRADE.hits,
-        flash: 0,
-        broken: false,
-      }));
+    this.blocks = [];
+    for (const spot of this.world.upgradeSpots) {
+      if (!collected.includes(spot.id)) this.add(spot);
+    }
     this.motes = [];
     this.streams = [];
     this.glow.clear();
+    this.selected = null;
+  }
+
+  add(spot: PixelWorld["upgradeSpots"][number]): SpecialBlock {
+    const cs = this.world.cellSize;
+    const half = SPECIAL_UPGRADE.size / 2;
+    const b: SpecialBlock = {
+      id: spot.id, cx: spot.cx, cy: spot.cy,
+      x0: (spot.cx + 0.5 - half) * cs, y0: (spot.cy + 0.5 - half) * cs,
+      x1: (spot.cx + 0.5 + half) * cs, y1: (spot.cy + 0.5 + half) * cs,
+      hitsLeft: SPECIAL_UPGRADE.hits, flash: 0, broken: false,
+    };
+    this.blocks.push(b);
+    return b;
+  }
+
+  shift(dx: number, dy: number): void {
+    const cs = this.world.cellSize;
+    this.blocks = this.blocks.filter((b) => {
+      b.cx -= dx; b.cy -= dy;
+      b.x0 -= dx * cs; b.x1 -= dx * cs;
+      b.y0 -= dy * cs; b.y1 -= dy * cs;
+      return this.world.inBounds(b.cx, b.cy);
+    });
+    for (const mote of this.motes) {
+      mote.x -= dx * cs;
+      mote.y -= dy * cs;
+    }
     this.selected = null;
   }
 

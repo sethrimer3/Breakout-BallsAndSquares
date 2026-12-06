@@ -56,6 +56,26 @@ export class GlassSystem {
     }
   }
 
+  shift(dx: number, dy: number): void {
+    const { width } = this.world;
+    const shift = (i: number): number => {
+      const x = i % width - dx, y = Math.floor(i / width) - dy;
+      return this.world.inBounds(x, y) ? y * width + x : -1;
+    };
+    this.panes = new Set([...this.panes].map(shift).filter((i) => i >= 0));
+    this.contact = new Map([...this.contact].map(([i, time]) => [shift(i), time] as const).filter(([i]) => i >= 0));
+    this.claimed.fill(0);
+    let keep = 0;
+    for (let k = 0; k < this.pendingCell.length; k++) {
+      const cell = shift(this.pendingCell[k]);
+      if (cell < 0) continue;
+      this.claimed[cell] = 1;
+      this.pendingCell[keep] = cell;
+      this.pendingAt[keep++] = this.pendingAt[k];
+    }
+    this.pendingCell.length = this.pendingAt.length = keep;
+  }
+
   /** Panes still waiting to burst. */
   get pending(): number {
     return this.pendingCell.length;

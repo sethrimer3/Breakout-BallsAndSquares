@@ -13,3 +13,6 @@ export function labWorldSeed(world: number): number {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return hash >>> 0;
 }
+
+/** Fixed geometry for every Infiltrate profile and run. */
+export const INFILTRATE_WORLD_SEED = 0x51f7;

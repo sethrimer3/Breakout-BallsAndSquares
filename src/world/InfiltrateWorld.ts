@@ -1,7 +1,12 @@
 import { tierHealth } from "../config";
 import { hash2, valueNoise } from "../core/math";
 import { BOUNDARY_VOID } from "./MapBoundary";
-import { MAT, type PixelWorld } from "./PixelWorld";
+import { DECOR } from "./LabDetails";
+import { INFILTRATE_WORLD_SEED } from "../core/WorldSeed";
+import { buildInfiltrateLab, collapsedCell, collapseStrength, type InfiltrateLabSection } from "./InfiltrateLab";
+import { INFILTRATE_SECTION_CELLS as SECTION, infiltrateMilestoneAt } from "./InfiltrateMilestones";
+import { generatorCellHealth } from "./GeneratorTiers";
+import { LIGHT_KIND, MAT, SUB, type Door, type PixelWorld, type RoomLight } from "./PixelWorld";
 
 /**
  * INFILTRATE mode terrain: one long corridor the squad walks along, generated
@@ -41,10 +46,8 @@ export const INFILTRATE = {
   /** Cells walked per terrain tier (tier 1 for the first stretch). */
   tierLength: 170,
   maxTier: 11,
-  /** Ambient light: a touch brighter than the lab so streaming terrain reads. */
-  ambientRgb: [92, 86, 90] as const,
-  /** Value-noise cave threshold: below this a cell is open. */
-  caveThreshold: 0.4,
+  /** Dark matte lab lighting for the streamed corridor. */
+  ambientRgb: [64, 59, 61] as const,
   /** Crystal seam odds per solid cell. */
   crystalChance: 0.012,
   blight: {
@@ -96,8 +99,15 @@ export class InfiltrateWorld {
   readonly grownMask: Uint8Array;
   private growAcc = 0;
   private rngState: number;
+  private plannedSection = -1;
+  private plan?: InfiltrateLabSection;
+  private readonly streamedDoors = new Map<number, Door>();
+  leadDistance: number = INFILTRATE.startCell;
 
-  constructor(private readonly world: PixelWorld, axis: InfiltrateAxis, band: number, readonly seed = 0x51f7) {
+  constructor(private readonly world: PixelWorld, axis: InfiltrateAxis, band: number, readonly seed = INFILTRATE_WORLD_SEED,
+    private readonly claims: readonly string[] = [],
+    private readonly destroyedGenerators: Readonly<Record<string, boolean>> = {},
+  ) {
     this.axis = axis;
     this.length = axis === "x" ? world.width : world.height;
     const cross = axis === "x" ? world.height : world.width;
@@ -164,6 +174,11 @@ export class InfiltrateWorld {
     this.grownMask.fill(0);
     this.offset = 0;
     this.genFront = 0;
+    this.plannedSection = -1;
+    this.plan = undefined;
+    this.streamedDoors.clear();
+    this.leadDistance = INFILTRATE.startCell;
+    this.rngState = (this.seed ^ 0x9e3779b9) >>> 0 || 1;
     this.growAcc = 0;
     this.front.fill(0);
     // Permanent walls outside the corridor: 3 layers, then void.
@@ -194,6 +209,7 @@ export class InfiltrateWorld {
 
   /** Generate slices ahead of `leadA` (along-axis cell). Returns slices made. */
   ensureAhead(leadA: number, onCell?: (cx: number, cy: number) => void): number {
+    this.leadDistance = Math.max(this.leadDistance, this.distanceAt(Math.floor(leadA)));
     return this.generateUpTo(Math.floor(leadA) + INFILTRATE.genAhead, INFILTRATE.slicesPerStep, true, onCell);
   }
 
@@ -211,39 +227,113 @@ export class InfiltrateWorld {
   /** Fill one cross-axis line of fresh terrain at along-axis cell `a`. */
   generateSlice(a: number, notify = false, onCell?: (cx: number, cy: number) => void): void {
     const w = this.world;
-    const tierMap = w.tierMap!;
     const d = this.distanceAt(a);
-    const seed = this.seed;
-    const landing = d >= INFILTRATE.startCell - INFILTRATE.landingCells / 2 && d < INFILTRATE.startCell + INFILTRATE.landingCells / 2;
-    const midC = (this.c0 + this.c1) / 2;
-    for (let c = this.c0; c <= this.c1; c++) {
-      const i = this.idx(a, c);
-      const tier = infiltrateTier(d, c, seed);
-      tierMap[i] = tier;
-      w.mat[i] = MAT.none;
-      w.blight[i] = 0;
-      this.grownMask[i] = 0;
-      // Caves: fine noise over coarse noise, with occasional big chambers.
-      const n = valueNoise(d, c, 11, seed) * 0.65 + valueNoise(d, c, 4, seed + 5) * 0.35;
-      const chamber = valueNoise(d, c, 38, seed + 9) > 0.7 ? 0.16 : 0;
-      const grain = hash2(d, c, seed + 101);
-      w.tint[i] = Math.min(255, Math.floor((valueNoise(d, c, 23, seed + 2) * 0.85 + grain * 0.15) * 256));
-      let open = n < INFILTRATE.caveThreshold + chamber;
-      if (landing && Math.abs(c - midC) < this.band * 0.42) open = true;
-      if (open) {
-        w.health[i] = 0;
-      } else {
-        if (n > 0.5 && hash2(d, c, seed + 3) < INFILTRATE.crystalChance) {
-          w.mat[i] = MAT.crystal;
-          w.wall[i] = 0;
-        }
-        w.health[i] = tierHealth(tier);
-      }
-      const sx = this.cx(a, c) * 2, sy = this.cy(a, c) * 2, sw = w.subWidth;
-      w.subHealth[sy * sw + sx] = 0; w.subHealth[sy * sw + sx + 1] = 0;
-      w.subHealth[(sy + 1) * sw + sx] = 0; w.subHealth[(sy + 1) * sw + sx + 1] = 0;
-      if (notify) onCell?.(this.cx(a, c), this.cy(a, c));
+    const section = Math.floor(d / SECTION);
+    if (!this.plan || section !== this.plannedSection) {
+      this.plan = buildInfiltrateLab(section, this.band, w.cellSize, this.seed);
+      this.plannedSection = section;
+      this.streamedDoors.clear();
     }
+    const source = this.plan.world;
+    const col = d - section * SECTION;
+    const collapse = collapseStrength(d, this.seed);
+    for (let c = this.c0; c <= this.c1; c++) {
+      const row = c - this.c0;
+      const from = row * SECTION + col;
+      const i = this.idx(a, c);
+      const tier = infiltrateTier(d, row, this.seed);
+      w.tierMap![i] = tier;
+      const protectedLane = this.plan.passage[from] !== 0;
+      const wasSolid = source.health[from] > 0;
+      const damaged = collapse > 0 && hash2(d, row, this.seed + 89) < collapse;
+      const solid = collapse > 0 && !protectedLane ? collapsedCell(d, row, collapse, wasSolid, this.seed) : wasSolid;
+      let material = wasSolid === solid ? source.mat[from] : MAT.none;
+      if (material === MAT.door && damaged && hash2(d, row, this.seed + 79) < 0.66) material = MAT.none;
+      if (solid && !protectedLane && material === MAT.none && hash2(d, row, this.seed + 3) < INFILTRATE.crystalChance) material = MAT.crystal;
+      const grain = hash2(d, row, this.seed + 101);
+      w.tint[i] = Math.floor((valueNoise(d, row, 23, this.seed + 2) * 0.85 + grain * 0.15) * 255);
+      w.wall[i] = solid && material !== MAT.crystal ? source.wall[from] : 0;
+      w.decor[i] = damaged && !protectedLane && !(solid && material !== MAT.none)
+        ? solid ? DECOR.grimeWall : source.mat[from] === MAT.door ? DECOR.doorSeam : DECOR.crack
+        : source.decor[from];
+      w.blight[i] = this.grownMask[i] = w.coreId[i] = w.glassCracked[i] = 0;
+      w.mat[i] = material;
+      w.armored[i] = Number(tier >= 2 && w.wall[i] > 0 && col > 5 && col < SECTION - 6 &&
+        !damaged && hash2(section * 9 + Math.floor(col / 4), Math.floor(row / 4), this.seed + 61) < 0.16);
+      w.doorId[i] = 0;
+      const cx = this.cx(a, c), cy = this.cy(a, c);
+      w.health[i] = solid ? w.maxHealthAt(cx, cy) : 0;
+      if (material === MAT.door && source.doorId[from]) {
+        this.streamDoor(source.doors[source.doorId[from] - 1], a, c, i, Math.min(4, tier));
+      }
+      for (let sy = 0; sy < 2; sy++) for (let sx = 0; sx < 2; sx++) {
+        const sub = (cy * 2 + sy) * w.subWidth + cx * 2 + sx;
+        const original = (row * 2 + (this.axis === "x" ? sy : sx)) * source.subWidth + col * 2 + (this.axis === "x" ? sx : sy);
+        const rubble = !protectedLane && damaged && !solid &&
+          hash2(d * 2 + (this.axis === "x" ? sx : sy), row * 2 + (this.axis === "x" ? sy : sx), this.seed + 66) < 0.37;
+        const kind = rubble ? SUB.rubble : source.subKind[original];
+        w.subKind[sub] = kind;
+        w.subTint[sub] = rubble ? w.tint[i] : source.subTint[original];
+        w.subHealth[sub] = !solid && (rubble || source.subHealth[original] > 0) ? w.maxSubHealthAt(cx * 2 + sx, cy * 2 + sy) : 0;
+      }
+      if (notify) onCell?.(cx, cy);
+    }
+    if (col === SECTION - 1) this.installSection(section, a - col, notify);
+  }
+
+  private streamDoor(template: Door, a: number, c: number, index: number, tier: number): void {
+    const x = this.cx(a, c), y = this.cy(a, c);
+    let door = this.streamedDoors.get(template.id);
+    if (!door) {
+      door = { id: this.world.doors.length + 1, tier, cells: [], open: false, x0: x, x1: x, y0: y, y1: y };
+      this.streamedDoors.set(template.id, door);
+      this.world.doors.push(door);
+    }
+    door.cells.push(index);
+    door.x0 = Math.min(door.x0, x); door.x1 = Math.max(door.x1, x);
+    door.y0 = Math.min(door.y0, y); door.y1 = Math.max(door.y1, y);
+    this.world.doorId[index] = door.id;
+  }
+
+  private installSection(section: number, base: number, notify: boolean): void {
+    const { world: source, milestoneCross } = this.plan!;
+    const w = this.world, cs = w.cellSize;
+    const x = (a: number, c: number) => this.cx(base + a, this.c0 + c);
+    const y = (a: number, c: number) => this.cy(base + a, this.c0 + c);
+    const transpose: Record<NonNullable<RoomLight["wallFace"]>, RoomLight["wallFace"]> =
+      { north: "west", south: "east", west: "north", east: "south" };
+    const addLight = (l: RoomLight): void => {
+      if (w.decor[y(l.x0, l.y0) * w.width + x(l.x0, l.y0)] !== DECOR.lightPanel) return;
+      w.roomLights.push({ ...l, x0: x(l.x0, l.y0), x1: x(l.x1, l.y1), y0: y(l.x0, l.y0), y1: y(l.x1, l.y1),
+        cx0: x(l.cx0, l.cy0), cx1: x(l.cx1, l.cy1), cy0: y(l.cx0, l.cy0), cy1: y(l.cx1, l.cy1),
+        wallFace: this.axis === "y" && l.wallFace ? transpose[l.wallFace] : l.wallFace });
+    };
+    for (const l of source.roomLights) {
+      if (l.kind !== LIGHT_KIND.wash && l.kind !== LIGHT_KIND.blight) addLight(l);
+    }
+    for (const spot of source.sentrySpots) {
+      w.sentrySpots.push({ ...spot, x: x(spot.x / cs, spot.y / cs) * cs, y: y(spot.x / cs, spot.y / cs) * cs,
+        rx0: x(spot.rx0, spot.ry0), rx1: x(spot.rx1, spot.ry1), ry0: y(spot.rx0, spot.ry0), ry1: y(spot.rx1, spot.ry1) });
+    }
+    const milestone = infiltrateMilestoneAt(section);
+    if (!milestone) return;
+    const m = milestone.distance - section * SECTION;
+    const middle = Math.floor(this.band / 2);
+    addLight({ kind: LIGHT_KIND.dim, x0: 42, x1: 42, y0: middle, y1: middle,
+      cx0: 38, cx1: 55, cy0: 2, cy1: this.band - 3, phase: 0 });
+    if (this.claims.includes(milestone.id)) return;
+    w.upgradeSpots.push({ id: milestone.id, cx: x(m, milestoneCross), cy: y(m, milestoneCross), sector: -1 });
+    if (this.destroyedGenerators[milestoneGeneratorKey(milestone.id)]) return;
+    const ca = m + 4, cc = Math.max(3, Math.floor(this.band * 0.29));
+    const cx = x(ca, cc), cy = y(ca, cc);
+    const id = w.blightCores.length + 1, i = cy * w.width + cx;
+    w.blightCores.push({ id, roomId: section, milestone: milestone.id, cx, cy, zone: w.zoneAt(cx, cy),
+      level: w.fillTierAt(cx, cy), cells: [i], alive: true, size: 1 });
+    w.coreId[i] = id;
+    w.blight[i] = 1;
+    w.decor[i] = DECOR.blightCoreHeart;
+    w.health[i] = generatorCellHealth(w.fillTierAt(cx, cy));
+    if (notify) w.notifyCell(cx, cy);
   }
 
   /** Health of a Blight cell grown at (a, c). */
@@ -257,6 +347,8 @@ export class InfiltrateWorld {
     const cx = this.cx(a, c), cy = this.cy(a, c);
     const i = this.idx(a, c);
     this.grownMask[i] = 1;
+    const core = w.blightCores[w.coreId[i] - 1];
+    if (core) { core.alive = false; w.coreId[i] = 0; }
     w.setCell(cx, cy, this.blightHealth(a, c), "grown", !notify);
     if (!notify) { w.blight[i] = 1; w.mat[i] = MAT.none; }
   }
@@ -305,7 +397,7 @@ export class InfiltrateWorld {
     for (let a = Math.max(0, f - INFILTRATE.blight.refillWindow); a <= f; a++) {
       if (a >= this.length - 1) return false;
       const i = this.idx(a, c);
-      if (w.health[i] > 0 && w.blight[i]) continue;
+      if (w.health[i] > 0 && this.grownMask[i]) continue;
       this.fillBlight(a, c, true);
       if (a === f) this.front[c] = f + 1;
       onGrow?.(this.cx(a, c), this.cy(a, c));
@@ -333,6 +425,7 @@ export class InfiltrateWorld {
         w.health[i] = w.boundary[i] ? 65535 : 0;
       }
     }
+    this.shiftFeatures(shift);
     w.clearFractionalDamage();
     for (let c = 0; c < this.front.length; c++) this.front[c] = Math.max(0, this.front[c] - shift);
     this.genFront = Math.max(0, this.genFront - shift);
@@ -340,7 +433,52 @@ export class InfiltrateWorld {
     w.originX = this.axis === "x" ? w.originX - shift : w.originX;
     w.originY = this.axis === "y" ? w.originY - shift : w.originY;
   }
+  private shiftFeatures(shift: number): void {
+    const w = this.world, cs = w.cellSize, W = w.width;
+    const dx = this.axis === "x" ? shift : 0, dy = this.axis === "y" ? shift : 0;
+    const index = (i: number) => {
+      const x = i % W - dx, y = Math.floor(i / W) - dy;
+      return w.inBounds(x, y) ? y * W + x : -1;
+    };
+    w.doors = w.doors.filter((door) => {
+      const cells = door.cells.map(index).filter((i) => i >= 0);
+      door.cells = cells;
+      door.x0 -= dx; door.x1 -= dx; door.y0 -= dy; door.y1 -= dy;
+      return cells.length > 0;
+    });
+    w.doors.forEach((door, i) => {
+      door.id = i + 1;
+      for (const cell of door.cells) w.doorId[cell] = door.id;
+    });
+    w.blightCores = w.blightCores.filter((core) => {
+      core.cells = core.cells.map(index).filter((i) => i >= 0);
+      core.cx -= dx; core.cy -= dy;
+      if (!core.alive) for (const cell of core.cells) w.coreId[cell] = 0;
+      return core.alive && core.cells.length > 0;
+    });
+    w.blightCores.forEach((core, i) => {
+      core.id = i + 1;
+      for (const cell of core.cells) w.coreId[cell] = core.id;
+    });
+    w.roomLights = w.roomLights.filter((light) => {
+      light.x0 -= dx; light.x1 -= dx; light.y0 -= dy; light.y1 -= dy;
+      light.cx0 -= dx; light.cx1 -= dx; light.cy0 -= dy; light.cy1 -= dy;
+      return light.x0 >= 0 && light.y0 >= 0;
+    });
+    w.sentrySpots = w.sentrySpots.filter((spot) => {
+      spot.x -= dx * cs; spot.y -= dy * cs;
+      spot.rx0 -= dx; spot.rx1 -= dx; spot.ry0 -= dy; spot.ry1 -= dy;
+      return spot.x >= 0 && spot.y >= 0;
+    });
+    w.upgradeSpots = w.upgradeSpots.filter((spot) => {
+      spot.cx -= dx; spot.cy -= dy;
+      return spot.cx >= 0 && spot.cy >= 0;
+    });
+  }
+
 }
+
+export const milestoneGeneratorKey = (id: string): string => `infiltrate-vault:${id}`;
 
 /** Move a row-major grid back by `shift` cells along x or y, zero-filling the tail. */
 export function shiftGrid(arr: Uint8Array | Uint16Array | Uint32Array, W: number, H: number, shift: number, axis: InfiltrateAxis): void {
