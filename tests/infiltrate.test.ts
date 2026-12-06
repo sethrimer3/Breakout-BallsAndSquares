@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { tierHealth } from "../src/config";
 import { Soldier } from "../src/entities/Soldier";
 import { GAME_MODE_KEY, SAVE_KEY, SaveManager, getSlotKey, type StorageLike } from "../src/progression/SaveManager";
-import { InfiltrateSquad, SQUAD } from "../src/systems/InfiltrateSquad";
+import { engagementRange, InfiltrateSquad, SQUAD } from "../src/systems/InfiltrateSquad";
 import { bandCellsFor, INFILTRATE, infiltrateTier, InfiltrateWorld, shiftGrid } from "../src/world/InfiltrateWorld";
 import { PixelWorld } from "../src/world/PixelWorld";
 
@@ -204,46 +204,95 @@ describe("Infiltrate squad", () => {
     return { w, inf, mid };
   }
 
-  function soldier(x: number, y: number): Soldier {
-    return new Soldier(x, y, 1, 0, 62.5, "pistol", "free", 0, null);
+  function soldier(x: number, y: number, weapon: "pistol" | "sniper_rifle" | "shotgun" = "pistol", slot = 0): Soldier {
+    return new Soldier(x, y, 1, 0, 62.5, weapon, "free", slot, null);
   }
 
-  it("walks forward and never bounces", () => {
+  it("accelerates and brakes smoothly instead of snapping to speed", () => {
     const { w, inf, mid } = corridor();
-    const squad = new InfiltrateSquad(w, inf);
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 120;
     const s = soldier(20 * 8, (mid + 0.5) * 8);
     squad.assignLanes([s]);
+    squad.update(1 / 60, [s]);
+    const first = Math.hypot(squad.velocityOf(s).vx, squad.velocityOf(s).vy);
+    const top = s.speed * SQUAD.walkMult;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(top * 0.2);
     for (let i = 0; i < 60; i++) squad.update(1 / 60, [s]);
-    expect(s.x).toBeGreaterThan(20 * 8 + 15);
+    expect(Math.hypot(squad.velocityOf(s).vx, squad.velocityOf(s).vy)).toBeGreaterThan(top * 0.8);
     expect(s.vx).toBe(0);
     expect(s.vy).toBe(0);
+    // It stops short of the sweep line instead of walking on forever.
+    for (let i = 0; i < 60 * 30; i++) squad.update(1 / 60, [s]);
+    expect(s.x / 8).toBeLessThan(squad.sweepLine);
+    expect(Math.hypot(squad.velocityOf(s).vx, squad.velocityOf(s).vy)).toBeLessThan(top * 0.1);
   });
 
-  it("aims at the nearest block ahead, not one behind", () => {
+  it("keeps a weapon's range from its target, varied by soldier", () => {
     const { w, inf, mid } = corridor();
-    const squad = new InfiltrateSquad(w, inf);
-    w.setCell(60, mid, 5, "set", true);
-    w.setCell(44, mid, 5, "set", true);
-    const s = soldier(50 * 8, (mid + 0.5) * 8);
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 74;
+    (squad as unknown as { sweepT: number }).sweepT = 1e9;
+    w.setCell(70, mid, 1e6, "set", true);
+    const sniper = soldier(45 * 8, (mid + 0.5) * 8, "sniper_rifle", 1);
+    const shotgun = soldier(45 * 8, (mid + 0.5) * 8, "shotgun", 2);
+    for (const s of [sniper, shotgun]) {
+      for (let i = 0; i < 60 * 20; i++) squad.update(1 / 60, [s]);
+    }
+    const dSniper = 70.5 * 8 - sniper.x, dShotgun = 70.5 * 8 - shotgun.x;
+    expect(dSniper).toBeGreaterThan(dShotgun * 2);
+    expect(Math.abs(dSniper - engagementRange(sniper, 8))).toBeLessThan(engagementRange(sniper, 8) * 0.3);
+    expect(engagementRange(soldier(0, 0, "pistol", 0), 8)).not.toBe(engagementRange(soldier(0, 0, "pistol", 3), 8));
+  });
+
+  it("clears the whole width behind the sweep line before advancing", () => {
+    const { w, inf, mid } = corridor();
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 100;
+    const line = squad.sweepLine;
+    // A block off at the far edge of the width, inside the zone.
+    w.setCell(line - 3, inf.c0 + 1, 5, "set", true);
+    const s = soldier((line - 6) * 8, (mid + 0.5) * 8);
     const t = squad.chooseTarget(s);
     expect(t.kind).toBe("block");
-    expect(Math.floor(t.x / 8)).toBe(60);
+    expect(Math.floor(t.y / 8)).toBe(inf.c0 + 1);
+    // Blocks past the line are not targets yet.
+    w.setCell(line - 3, inf.c0 + 1, 0, "destroyed", true);
+    w.setCell(line + 2, mid, 5, "set", true);
+    expect(squad.chooseTarget(s).kind).toBe("none");
+  });
+
+  it("moves the sweep line on only once its strip is clear", () => {
+    const { w, inf, mid } = corridor();
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 100;
+    const line = squad.sweepLine;
+    for (let a = line - SQUAD.sweepDepth; a < line; a++) for (let c = inf.c0; c <= inf.c1; c += 2) w.setCell(a, c, 5, "set", true);
+    const s = soldier((line - SQUAD.sweepDepth - 2) * 8, (mid + 0.5) * 8);
+    squad.updateSweep([s]);
+    expect(squad.sweepLine).toBe(line);
+    for (let a = line - SQUAD.sweepDepth; a < line; a++) for (let c = inf.c0; c <= inf.c1; c++) w.setCell(a, c, 0, "destroyed", true);
+    squad.updateSweep([s]);
+    expect(squad.sweepLine).toBe(line + SQUAD.sweepStep);
   });
 
   it("turns on the Blight when it is closer than the nearest block", () => {
     const { w, inf, mid } = corridor();
-    const squad = new InfiltrateSquad(w, inf);
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 74;
     w.setCell(70, mid, 5, "set", true);
-    w.setCell(45, mid, 3, "grown", true);
-    const s = soldier(50 * 8, (mid + 0.5) * 8);
+    w.setCell(56, mid, 3, "grown", true);
+    const s = soldier(60 * 8, (mid + 0.5) * 8);
     expect(squad.chooseTarget(s).kind).toBe("blight");
-    w.setCell(45, mid, 0, "destroyed", true);
+    w.setCell(56, mid, 0, "destroyed", true);
     expect(squad.chooseTarget(s).kind).toBe("block");
   });
 
   it("focus fire overrides targeting for a few seconds", () => {
     const { w, inf, mid } = corridor();
-    const squad = new InfiltrateSquad(w, inf);
+    const squad = new InfiltrateSquad(w, inf, {}, 14);
+    squad.sweepLine = 64;
     w.setCell(60, mid, 5, "set", true);
     const s = soldier(50 * 8, (mid + 0.5) * 8);
     squad.setFocus(55 * 8, (mid - 6) * 8);
@@ -255,12 +304,14 @@ describe("Infiltrate squad", () => {
 
   it("dashes into a block it is stuck on", () => {
     const { w, inf, mid } = corridor();
-    for (let c = inf.c0; c <= inf.c1; c++) w.setCell(60, c, 1000, "set", true);
+    // Boxed into a one-cell pocket: a sniper wants to back off to range, can't, and dashes.
+    for (let c = inf.c0; c <= inf.c1; c++) { w.setCell(57, c, 1e6, "set", true); w.setCell(59, c, 1e6, "set", true); }
+    w.setCell(58, mid - 1, 1e6, "set", true); w.setCell(58, mid + 1, 1e6, "set", true);
     const hits: number[] = [];
-    const squad = new InfiltrateSquad(w, inf, { onDashImpact: (_s, nx, _ny, cx) => hits.push(nx, cx) });
-    const s = soldier(58 * 8, (mid + 0.5) * 8);
-    for (let i = 0; i < 60 * 4 && hits.length === 0; i++) squad.update(1 / 60, [s]);
-    expect(hits[0]).toBe(-1);
-    expect(hits[1]).toBe(60);
+    const squad = new InfiltrateSquad(w, inf, { onDashImpact: (_s, nx, _ny, cx) => hits.push(nx, cx) }, 14);
+    squad.sweepLine = 64;
+    const s = soldier(58.5 * 8, (mid + 0.5) * 8, "sniper_rifle");
+    for (let i = 0; i < 60 * 6 && hits.length === 0; i++) squad.update(1 / 60, [s]);
+    expect(hits.length).toBeGreaterThan(0);
   });
 });
