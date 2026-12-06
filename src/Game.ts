@@ -58,7 +58,10 @@ import { renderSectorThumbs } from "./rendering/SectorThumbs";
 import { LabProgress } from "./world/LabProgress";
 import { gateGeometry, labWorld, LAB_WORLD_COUNT, sectorCount, sectorSpawnCell, sectorAtCell, type LabWorldDef } from "./world/labMap";
 import type { Door } from "./world/PixelWorld";
-import type { LabWorldProgress } from "./progression/SaveManager";
+import type { GameMode, LabWorldProgress } from "./progression/SaveManager";
+import { bandCellsFor, INFILTRATE, InfiltrateWorld, type InfiltrateAxis } from "./world/InfiltrateWorld";
+import { InfiltrateSquad, SQUAD } from "./systems/InfiltrateSquad";
+import { worldOfTier } from "./world/tierEconomy";
 
 export type Flash = MuzzleLight;
 
@@ -227,6 +230,14 @@ export class Game {
   private commanderTrail: { x: number; y: number }[] = [];
   /** Currently selected commander soldier ID (0 = lowest-numbered living soldier). */
   private commanderId = 0;
+  /** INFILTRATE: the streaming corridor and its Blight wall (null in Escape). */
+  infiltrate: InfiltrateWorld | null = null;
+  /** INFILTRATE: walking, targeting and dashing for the squad. */
+  squad: InfiltrateSquad | null = null;
+  /** INFILTRATE: current Blight wall speed (cells/s), for the HUD. */
+  wallSpeed = 0;
+  /** INFILTRATE: the world currently holds the corridor, not the lab. */
+  private worldIsInfiltrate = false;
 
   private acc = 0;
   private last = 0;
@@ -481,10 +492,11 @@ export class Game {
       onAimRelease: (startSx, startSy, endSx, endSy) =>
         this.onAimRelease(startSx, startSy, endSx, endSy),
       onAimCancel: () => this.onAimCancel(),
-      onWheel: (sx, sy, dy) =>
-        this.camera.zoomAt(sx, sy, dy < 0 ? CAMERA.wheelStep : 1 / CAMERA.wheelStep),
-      onPinch: (sx, sy, factor) => this.camera.zoomAt(sx, sy, factor),
-      onPan: (dx, dy) => this.camera.panBy(dx, dy),
+      onWheel: (sx, sy, dy) => {
+        if (!this.infiltrate) this.camera.zoomAt(sx, sy, dy < 0 ? CAMERA.wheelStep : 1 / CAMERA.wheelStep);
+      },
+      onPinch: (sx, sy, factor) => { if (!this.infiltrate) this.camera.zoomAt(sx, sy, factor); },
+      onPan: (dx, dy) => { if (!this.infiltrate) this.camera.panBy(dx, dy); },
       onKey: (code) => this.onKey(code),
     });
     window.addEventListener("resize", () => this.resize());
@@ -622,10 +634,45 @@ export class Game {
     this.camera.setViewport(this.canvas.clientWidth, this.canvas.clientHeight);
   }
 
+  /** Which mode's saves are loaded: Escape (lab campaign) or Infiltrate. */
+  get mode(): GameMode {
+    return this.save.mode;
+  }
+
+  /** Fog of war is off with dev map access and in Infiltrate (terrain streams in on view). */
+  get fogOff(): boolean {
+    return this.devMapAccess || this.mode === "infiltrate";
+  }
+
+  /**
+   * Switch game mode from the main menu. Each mode has its own save files;
+   * switching back to Escape rebuilds the lab the corridor replaced.
+   */
+  setMode(mode: GameMode): void {
+    if (mode === this.mode) return;
+    this.syncSpeedrun();
+    this.runStarted = false;
+    this.save.setMode(mode);
+    this.selectSaveSlot(this.save.activeSlot);
+    this.infiltrate = null;
+    this.squad = null;
+    if (mode === "escape" && this.worldIsInfiltrate) {
+      this.generateLab();
+      this.terrain.rebuildAll();
+      this.refreshSectorThumbs();
+    }
+  }
+
   /** Begin a fresh run (regenerates the world in place). */
   startRun(): void {
     this.paused = true;
     this.runStarted = true;
+    if (this.mode === "infiltrate") {
+      this.startInfiltrateRun();
+      return;
+    }
+    this.infiltrate = null;
+    this.squad = null;
     if (!this.devMapAccess && this.upgrades.levelOf("unlock_map") === 0) {
       this.save.data.lab.world = 1;
       this.labSave.spawn = 0;
@@ -642,13 +689,18 @@ export class Game {
     this.upgradeTree.hide();
     this.labMap?.hide();
     // The hand-made lab is rebuilt every run: the chosen spawn and conquered sectors may have changed.
-    const regen = this.runStats.time > 0 || !!this.world.labLayout?.frame;
+    const regen = this.runStats.time > 0 || !!this.world.labLayout?.frame || this.worldIsInfiltrate;
     if (regen) this.generateLab();
     this.growth.reset();
     if (regen) {
       this.terrain.rebuildAll();
       this.refreshSectorThumbs();
     }
+    this.resetRunState();
+  }
+
+  /** Reset every per-run system and stat (shared by both modes). */
+  private resetRunState(): void {
     this.stats = this.upgrades.getSoldierStats();
     this.resetFog();
     this.resetFacility();
@@ -708,6 +760,230 @@ export class Game {
     this.hud.update(this, performance.now(), true);
   }
 
+  /**
+   * INFILTRATE: build a fresh corridor (along x on landscape screens, y on
+   * portrait ones) and send the whole squad in at once. No portal, no lab map.
+   */
+  private startInfiltrateRun(): void {
+    this.mainMenu.hide();
+    this.pauseMenu.hide();
+    this.resultsScreen.hide();
+    this.campaignEnding.hide();
+    this.pendingEndingTimer = -1;
+    this.upgradeTree.hide();
+    this.labMap?.hide();
+    const vw = this.canvas.clientWidth || window.innerWidth || 1;
+    const vh = this.canvas.clientHeight || window.innerHeight || 1;
+    const axis: InfiltrateAxis = vw >= vh ? "x" : "y";
+    const band = bandCellsFor(axis === "x" ? vh : vw, this.world.cellSize);
+    const inf = new InfiltrateWorld(this.world, axis, band);
+    inf.reset();
+    this.infiltrate = inf;
+    this.worldIsInfiltrate = true;
+    this.squad = new InfiltrateSquad(this.world, inf, {
+      onDashStart: (s) => {
+        this.particles.spawn(PKind.Burst, s.x, s.y, 0, 0, 0.1, 6, 0x83ecff, 6);
+      },
+      onDashImpact: (s, nx, ny, cx, cy) => this.onInfiltrateDash(s, nx, ny, cx, cy),
+    });
+    this.growth.reset();
+    this.terrain.rebuildAll();
+    this.resetRunState();
+    this.wallSpeed = 0;
+    this.applyInfiltrateStats();
+    const cs = this.world.cellSize;
+    const n = this.reserves;
+    const fx = axis === "x" ? 1 : 0, fy = axis === "y" ? 1 : 0;
+    for (let k = 0; k < n; k++) {
+      // Two loose ranks across the corridor.
+      const across = ((k >> 1) * (k % 2 ? 1 : -1)) * SQUAD.laneGap * cs;
+      const along = (INFILTRATE.startCell - (k % 2) * 2) * cs;
+      const x = axis === "x" ? along : inf.crossCenter + across;
+      const y = axis === "x" ? inf.crossCenter + across : along;
+      this.deploySoldier(x, y, fx, fy);
+    }
+    this.squad.assignLanes(this.soldiers);
+    this.updateInfiltrateCamera(0, true);
+    this.hud.update(this, performance.now(), true);
+  }
+
+  /** Upgrades that work differently when soldiers walk instead of bounce. */
+  private applyInfiltrateStats(): void {
+    if (!this.squad) return;
+    // Katana dash upgrades shorten the dash wind-up (Escape's 1.8s base cooldown = 1.6s here).
+    this.squad.dashInterval = Math.max(0.5, SQUAD.dashInterval * (this.stats.katanaDash ? this.stats.katanaDashCooldown / 1.8 * 0.75 : 1));
+  }
+
+  /**
+   * A dash slammed a soldier into a block: Escape's bounce effects fire
+   * (rebound blasts, katana wall swipes, Orbit Cylinder release) and the
+   * soldier rams the cells in front for a heavy hit.
+   */
+  private onInfiltrateDash(s: Soldier, nx: number, ny: number, cx: number, cy: number): void {
+    const inf = this.infiltrate;
+    if (!inf) return;
+    this.combat.onSoldierBounce(s, nx, ny);
+    const dmg = (this.stats.damage + this.stats.globalDamageBonus + s.mods.damageBonus) * SQUAD.ramMult;
+    const a = inf.alongOf(cx, cy), c = inf.crossOf(cx, cy);
+    for (let k = -1; k <= 1; k++) {
+      const tx = inf.cx(a, c + k), ty = inf.cy(a, c + k);
+      if (!this.world.inBounds(tx, ty) || !this.world.anySolidInCell(tx, ty)) continue;
+      const res = this.world.damage(tx, ty, dmg, true, -nx, -ny);
+      if (res > 0) this.onImpact((tx + 0.5) * this.world.cellSize, (ty + 0.5) * this.world.cellSize, nx, ny, tx, ty, res, false, s.id);
+    }
+    this.audio.playImpact(s.x, s.y);
+    this.addScreenShake(1.5);
+    for (let i = 0; i < 10; i++) {
+      const ang = Math.atan2(ny, nx) + this.rng.range(-1.2, 1.2);
+      const sp = this.rng.range(40, 140);
+      this.particles.spawn(PKind.Spark, s.x - nx * s.radius, s.y - ny * s.radius, Math.cos(ang) * sp, Math.sin(ang) * sp, this.rng.range(0.08, 0.2), 1, 0x9ff3ff, 6);
+    }
+  }
+
+  /** The Blight wall grew into cell (cx, cy): any soldier caught there is squished. */
+  private squishAt(cx: number, cy: number): void {
+    const cs = this.world.cellSize;
+    const x0 = cx * cs, y0 = cy * cs;
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const nx = Math.max(x0, Math.min(x0 + cs, s.x)), ny = Math.max(y0, Math.min(y0 + cs, s.y));
+      if ((nx - s.x) ** 2 + (ny - s.y) ** 2 >= s.radius * s.radius) continue;
+      s.alive = false;
+      this.onSoldierKilled(s);
+    }
+  }
+
+  /** One fixed INFILTRATE step: stream terrain, grow the wall, walk, shoot. */
+  private stepInfiltrate(dt: number): void {
+    const inf = this.infiltrate!;
+    const squad = this.squad!;
+    if (this.runStats.soldiersDeployed === 0) return;
+    this.runStats.time += dt;
+    const cs = this.world.cellSize;
+    let lead = 0;
+    let anyAlive = false;
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      anyAlive = true;
+      lead = Math.max(lead, inf.along(s.x, s.y) / cs);
+    }
+    if (anyAlive) {
+      inf.ensureAhead(lead, (cx, cy) => this.world.notifyCell(cx, cy));
+      const walked = Math.max(0, Math.floor(inf.distanceAt(lead) - INFILTRATE.startCell));
+      if (walked > this.runStats.maxDepth) this.runStats.maxDepth = walked;
+    }
+    this.wallSpeed = inf.wallSpeed(this.runStats.time, this.stats.blightGraceSeconds, this.stats.blightRateMultiplier, lead);
+    inf.grow(dt, this.wallSpeed, (cx, cy) => this.squishAt(cx, cy));
+
+    squad.update(dt, this.soldiers);
+    this.combat.debris.update(dt, this.soldiers);
+    this.combat.orbit.update(dt, this.soldiers);
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      s.age += dt;
+      this.combat.updateSoldier(s, dt);
+    }
+    this.separateSoldiers();
+    this.combat.updateBullets(dt);
+    this.fire.update(dt, this.combat.bullets.items);
+    this.combat.updateGrenades(dt);
+    this.combat.goo.update(dt);
+    this.combat.drones.update(dt);
+    this.combat.laser.update(dt);
+    this.combat.updateTurrets(dt);
+    this.growthRate = this.wallSpeed;
+    this.runStats.recordSampleIfDue(this.growthRate);
+    this.particles.update(dt);
+    this.damageNumbers.update(dt);
+    this.casings.update(dt, this.world);
+    this.subPixels.update(dt, this.soldiers);
+    this.lighting.invalidateMovingSubPixels();
+    this.exoticBursts.update(dt);
+    // Loot left behind is eaten by the wall, so pickups pull from farther away.
+    const collected = this.loot.update(dt, this.soldiers, this.stats.magnetRange * 2.5, (x, y) => this.audio.playPickup(x, y), this.pickupBonusCarry);
+    if (collected > 0) {
+      this.runStats.currency += this.loot.collectedGold;
+      this.runStats.crystals += this.loot.collectedCrystals;
+      this.runStats.greenCrystals += this.loot.collectedGreenCrystals;
+      this.runStats.essence += this.loot.collectedEssence;
+      this.runStats.biomass += this.loot.collectedBiomass;
+    }
+    this.decayFlashes(dt);
+    this.canDeploy = false;
+    if (anyAlive && lead > INFILTRATE.rebaseAt) this.rebaseInfiltrate();
+    if (!this.soldiers.some((s) => s.alive)) this.endRun();
+  }
+
+  /**
+   * Shift the corridor back so the squad can keep going on the finite grid.
+   * Everything that lives in world space moves with it; short-lived effects
+   * (bullets, sparks, flames) are dropped.
+   */
+  private rebaseInfiltrate(): void {
+    const inf = this.infiltrate!;
+    const shift = INFILTRATE.rebaseShift;
+    inf.rebase(shift);
+    const d = shift * this.world.cellSize;
+    const dx = inf.axis === "x" ? d : 0, dy = inf.axis === "y" ? d : 0;
+    for (const s of this.soldiers) {
+      s.x -= dx; s.y -= dy;
+      for (const wing of s.wingmen) { wing.x -= dx; wing.y -= dy; }
+      // A straggler that far back was inside the Blight anyway.
+      if (s.alive && inf.along(s.x, s.y) < this.world.cellSize) {
+        s.alive = false;
+        this.onSoldierKilled(s);
+      }
+    }
+    this.squad?.shift(dx, dy);
+    this.loot.shift(dx, dy);
+    this.camera.x -= dx;
+    this.camera.y -= dy;
+    for (const fl of this.flashes) {
+      this.flashPolyPool.push(fl.poly);
+      this.flashLitPool.push(fl.lit);
+    }
+    this.flashes = [];
+    this.cellFlashes = [];
+    this.doorFlashes = [];
+    this.combat.clearAll();
+    this.particles.clear();
+    this.damageNumbers.clear();
+    this.fire.clear();
+    this.casings.clear();
+    this.subPixels.clear();
+    this.terrain.rebuildAll();
+  }
+
+  /** Fit the corridor across the screen and keep the squad a third of the way in. */
+  private updateInfiltrateCamera(dt: number, snap = false): void {
+    const inf = this.infiltrate;
+    if (!inf) return;
+    const cam = this.camera;
+    const cs = this.world.cellSize;
+    const viewCross = inf.axis === "x" ? cam.viewH : cam.viewW;
+    const viewAlong = inf.axis === "x" ? cam.viewW : cam.viewH;
+    cam.zoom = Math.max(0.5, viewCross / (inf.band * cs));
+    cam.following = false;
+    let sum = 0, n = 0;
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      sum += inf.along(s.x, s.y);
+      n++;
+    }
+    const squadAlong = n > 0 ? sum / n : inf.along(cam.x, cam.y) - (0.5 - 0.36) * viewAlong / cam.zoom;
+    const halfAlong = viewAlong / 2 / cam.zoom;
+    const maxAlong = inf.length * cs - halfAlong;
+    const want = Math.max(halfAlong, Math.min(maxAlong, squadAlong + (0.5 - 0.36) * viewAlong / cam.zoom));
+    const k = snap ? 1 : 1 - Math.exp(-3 * dt);
+    if (inf.axis === "x") {
+      cam.x += (want - cam.x) * k;
+      cam.y = inf.crossCenter;
+    } else {
+      cam.y += (want - cam.y) * k;
+      cam.x = inf.crossCenter;
+    }
+  }
+
   /** The lab world (zone) squads deploy into. */
   get labDef(): LabWorldDef {
     return labWorld(this.save.data.lab.world);
@@ -746,6 +1022,9 @@ export class Game {
     const def = this.labDef;
     const lab = this.labSave;
     if (!this.canDeployInto(lab.spawn)) lab.spawn = def.start;
+    this.world.tierMap = null;
+    this.world.ambientRgb = null;
+    this.worldIsInfiltrate = false;
     generateWorld(this.world, labWorldSeed(def.id), { conquered: this.labProgress.conquered, destroyedGenerators: lab.destroyedGenerators, labWorld: def, spawn: lab.spawn });
     this.labProgress.attach(this.world);
     this.exoticBursts.reset();
@@ -771,6 +1050,11 @@ export class Game {
    * the hand-made lab, else straight into a run.
    */
   beginDeploy(): void {
+    if (this.mode === "infiltrate") {
+      this.abortDeathSequence();
+      this.startRun();
+      return;
+    }
     if (!this.devMapAccess && this.save.data.lab.world > this.save.data.lab.unlocked) this.selectLabWorld(this.save.data.lab.unlocked);
     if (!this.world.labLayout?.frame || (!this.devMapAccess && this.upgrades.levelOf("unlock_map") === 0)) {
       this.startRun();
@@ -1074,6 +1358,8 @@ export class Game {
   }
 
   canPlaceSoldier(): boolean {
+    // Infiltrate has no portal: a tap anywhere marks a focus-fire spot.
+    if (this.infiltrate) return !this.paused && !this.runOver && this.soldiers.some((s) => s.alive);
     return !this.paused && !this.runOver && this.reserves > 0 && !this.portal;
   }
 
@@ -1100,6 +1386,11 @@ export class Game {
     if (!this.aimState.active) return;
     this.aimState.active = false;
     this.aimState.isDragging = false;
+    if (this.squad) {
+      this.squad.setFocus(this.aimState.startWx, this.aimState.startWy);
+      this.audio.playMarkerPing(this.aimState.startWx, this.aimState.startWy);
+      return;
+    }
     this.openPortal(this.aimState.startWx, this.aimState.startWy);
   }
 
@@ -1194,7 +1485,7 @@ export class Game {
     const rawWeapon = this.save.data.loadouts[slotIdx]?.weapon ?? "pistol";
     const weapon = this.isWeaponUnlocked(rawWeapon) ? rawWeapon : "pistol";
     const rawBehavior = this.save.data.loadouts[slotIdx]?.behavior ?? "free";
-    const behavior = this.isBehaviorUnlocked(rawBehavior) ? rawBehavior : "free";
+    const behavior = this.isBehaviorUnlocked(rawBehavior) && !this.infiltrate ? rawBehavior : "free";
     const rawSecondary = this.save.data.loadouts[slotIdx]?.secondary ?? null;
     const secondary = rawSecondary && this.isSecondaryUnlocked(rawSecondary) ? rawSecondary : null;
     const mods = this.upgrades.soldierMods(slotIdx);
@@ -1538,7 +1829,15 @@ export class Game {
       const blockLoot = this.terrainLoot(cx, cy, zone);
       const lootKind = blockLoot.kind;
       const ci = cy * this.world.width + cx;
-      if (this.labDef.framework) {
+      const grown = this.infiltrate?.grownMask[ci] === 1;
+      if (grown) this.infiltrate!.grownMask[ci] = 0;
+      if (this.infiltrate) {
+        const vein = this.world.mat[ci] === MAT.crystal;
+        if (vein) this.world.mat[ci] = MAT.none;
+        // Wall Blight regrows forever, so it pays a quarter of the odds; seams pay extra.
+        const mult = grown ? 0.25 : vein ? VEIN_DROPS : 1;
+        this.loot.spawnDropsForBlock(ccx, ccy, this.dropChanceFor(lootKind, ownerId) * mult, this.stats.pickupLifetime, this.rng, lootKind, blockLoot.value);
+      } else if (this.labDef.framework) {
         const reward = lateBlockReward(this.world.fillTierAt(cx, cy));
         this.loot.spawnDropsForBlock(ccx, ccy, LATE_DROP_CHANCE * (1 + this.kindBonus(reward.kind)), this.stats.pickupLifetime, this.rng, reward.kind, reward.value);
       } else if (this.world.mat[ci] === MAT.crystal) {
@@ -1676,6 +1975,11 @@ export class Game {
    * gold / orange / green by zone.
    */
   private terrainLoot(cx: number, cy: number, zone: number): { kind: LootKind; value: number } {
+    if (this.infiltrate) {
+      // A tier pays its home world's currency at that tier's stack size.
+      const tier = this.world.fillTierAt(cx, cy);
+      return { kind: worldLootKind(worldOfTier(tier)), value: tierLootValue(tier) };
+    }
     if (this.labDef.framework && this.world.labLayout?.frame) return lateBlockReward(this.world.fillTierAt(cx, cy));
     if (!this.world.labLayout?.frame) return { kind: lootKindForZone(zone), value: 1 };
     return { kind: worldLootKind(this.labDef.id), value: tierLootValue(this.world.fillTierAt(cx, cy)) };
@@ -2053,6 +2357,10 @@ export class Game {
   }
 
   step(dt: number, skipFog = false): void {
+    if (this.infiltrate) {
+      this.stepInfiltrate(dt);
+      return;
+    }
     this.updatePortal(dt);
     if (this.runStats.soldiersDeployed === 0) return;
     this.runStats.time += dt;
@@ -2154,32 +2462,7 @@ export class Game {
       if (s.dashLeft > 0) this.combat.telemetry.katanaBoostedSeconds += dt;
       this.combat.updateSoldier(s, dt);
     }
-    // Soldier-to-soldier soft separation to prevent clustering, jamming, or stacking
-    const livingSoldiers = this.soldiers.filter((s) => s.alive);
-    for (let i = 0; i < livingSoldiers.length; i++) {
-      const a = livingSoldiers[i];
-      for (let j = i + 1; j < livingSoldiers.length; j++) {
-        const b = livingSoldiers[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const minDist = a.radius + b.radius + 1;
-        const dist2 = dx * dx + dy * dy;
-        if (dist2 < minDist * minDist && dist2 > 1e-4) {
-          const dist = Math.sqrt(dist2);
-          const push = (minDist - dist) * 0.5;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          if (circleIsClear(this.world, a.x - nx * push, a.y - ny * push, a.radius)) {
-            a.x -= nx * push;
-            a.y -= ny * push;
-          }
-          if (circleIsClear(this.world, b.x + nx * push, b.y + ny * push, b.radius)) {
-            b.x += nx * push;
-            b.y += ny * push;
-          }
-        }
-      }
-    }
+    this.separateSoldiers();
     this.combat.updateBullets(dt);
     this.fire.update(dt, this.combat.bullets.items);
     this.combat.updateGrenades(dt);
@@ -2234,6 +2517,48 @@ export class Game {
       this.runStats.essence += this.loot.collectedEssence;
       this.runStats.biomass += this.loot.collectedBiomass;
     }
+    this.decayFlashes(dt);
+    this.canDeploy = this.reserves > 0 && !this.portal;
+
+    // Once deployment has begun, losing the last active soldier ends the run,
+    // even when undeployed reserves remain.
+    const alive = this.soldiers.some((s) => s.alive);
+    if (!alive && this.runStats.soldiersDeployed > 0 && !this.portal) {
+      this.endRun();
+    }
+  }
+
+  /** Soldier-to-soldier soft separation to prevent clustering, jamming, or stacking. */
+  private separateSoldiers(): void {
+    const livingSoldiers = this.soldiers.filter((s) => s.alive);
+    for (let i = 0; i < livingSoldiers.length; i++) {
+      const a = livingSoldiers[i];
+      for (let j = i + 1; j < livingSoldiers.length; j++) {
+        const b = livingSoldiers[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDist = a.radius + b.radius + 1;
+        const dist2 = dx * dx + dy * dy;
+        if (dist2 < minDist * minDist && dist2 > 1e-4) {
+          const dist = Math.sqrt(dist2);
+          const push = (minDist - dist) * 0.5;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          if (circleIsClear(this.world, a.x - nx * push, a.y - ny * push, a.radius)) {
+            a.x -= nx * push;
+            a.y -= ny * push;
+          }
+          if (circleIsClear(this.world, b.x + nx * push, b.y + ny * push, b.radius)) {
+            b.x += nx * push;
+            b.y += ny * push;
+          }
+        }
+      }
+    }
+  }
+
+  /** Age out muzzle lights, cell hit flashes and door flashes. */
+  private decayFlashes(dt: number): void {
     for (let i = this.flashes.length - 1; i >= 0; i--) {
       if ((this.flashes[i].life -= dt) <= 0) {
         this.flashPolyPool.push(this.flashes[i].poly);
@@ -2254,14 +2579,6 @@ export class Game {
       if ((df.life -= dt) <= 0) this.doorFlashes.splice(i, 1);
     }
     if (this.doorFlashes.length > 256) this.doorFlashes.splice(0, this.doorFlashes.length - 256);
-    this.canDeploy = this.reserves > 0 && !this.portal;
-
-    // Once deployment has begun, losing the last active soldier ends the run,
-    // even when undeployed reserves remain.
-    const alive = this.soldiers.some((s) => s.alive);
-    if (!alive && this.runStats.soldiersDeployed > 0 && !this.portal) {
-      this.endRun();
-    }
   }
 
   stepFormation(_dt: number, commander: Soldier): void {
@@ -2634,7 +2951,7 @@ export class Game {
         this.acc -= SIM.dt;
         steps++;
       }
-      if (steps > 0 && this.runStats.soldiersDeployed > 0) {
+      if (steps > 0 && this.runStats.soldiersDeployed > 0 && !this.infiltrate) {
         const fogStart = performance.now();
         this.updateFog(steps * SIM.dt);
         metrics.fogUpdateMs += performance.now() - fogStart;
@@ -2648,7 +2965,8 @@ export class Game {
         metrics.discardedSimulationMs = this.acc * 1000;
         this.acc = 0;
       }
-      if (!this.aimState.active) {
+      if (this.infiltrate) this.updateInfiltrateCamera(real);
+      else if (!this.aimState.active) {
         this.camera.update(real, this.soldiers);
       }
     }

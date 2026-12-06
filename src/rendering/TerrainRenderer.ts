@@ -1171,7 +1171,7 @@ export class TerrainRenderer {
    */
   private fillTier(cx: number, cy: number, i: number): number {
     const w = this.world;
-    if (w.labLayout?.frame) return w.fillTierAt(cx, cy);
+    if (w.labLayout?.frame || w.tierMap) return w.fillTierAt(cx, cy);
     const dither = (w.tint[i] / 255 - 0.5) * 3;
     return zoneForDepth(w.depthOf(cx, cy) + dither) + 1;
   }

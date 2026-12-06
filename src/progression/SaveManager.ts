@@ -17,9 +17,27 @@ export const SAVE_SLOTS_COUNT = 3;
 export const LEGACY_NEW_PROFILE_SEED_KEY = "breach.new_profile_seed.v1";
 export const ACTIVE_SLOT_KEY = "breach.active_slot.v1";
 
-export function getSlotKey(slot: number): string {
+/**
+ * The two game modes keep fully separate save files: Escape (the lab campaign)
+ * and Infiltrate (the auto-scrolling run). They share code, never progress.
+ */
+export type GameMode = "escape" | "infiltrate";
+export const GAME_MODES: readonly GameMode[] = ["escape", "infiltrate"];
+/** Last mode picked on the main menu. */
+export const GAME_MODE_KEY = "breach.mode.v1";
+export const INFILTRATE_SAVE_KEY = "breach.infiltrate.v1";
+export const INFILTRATE_ACTIVE_SLOT_KEY = "breach.infiltrate.active_slot.v1";
+
+/** Storage key of a save slot. Escape keeps its original keys, so old saves load unchanged. */
+export function getSlotKey(slot: number, mode: GameMode = "escape"): string {
+  if (mode === "infiltrate") return `${INFILTRATE_SAVE_KEY}.slot.${Math.max(1, slot)}`;
   if (slot <= 1) return SAVE_KEY;
   return `breach.save.v1.slot.${slot}`;
+}
+
+/** Storage key remembering a mode's last-used slot. */
+export function activeSlotKey(mode: GameMode): string {
+  return mode === "infiltrate" ? INFILTRATE_ACTIVE_SLOT_KEY : ACTIVE_SLOT_KEY;
 }
 
 export type SoldierBehavior =
@@ -723,11 +741,15 @@ export interface SlotSummary {
 export class SaveManager {
   data: SaveData;
   activeSlot: number;
+  /** Which mode's save files this manager reads and writes. */
+  mode: GameMode;
 
   /** Remove every BREACH save slot and setting, leaving other apps' storage alone. */
   deleteAllData(): void {
     if (this.storage) {
-      for (const key of [SAVE_KEY, getSlotKey(2), getSlotKey(3), ACTIVE_SLOT_KEY, LEGACY_NEW_PROFILE_SEED_KEY]) {
+      const keys = [SAVE_KEY, getSlotKey(2), getSlotKey(3), ACTIVE_SLOT_KEY, LEGACY_NEW_PROFILE_SEED_KEY, INFILTRATE_ACTIVE_SLOT_KEY, GAME_MODE_KEY];
+      for (let slot = 1; slot <= SAVE_SLOTS_COUNT; slot++) keys.push(getSlotKey(slot, "infiltrate"));
+      for (const key of keys) {
         if (this.storage.removeItem) this.storage.removeItem(key);
         else this.storage.setItem(key, "");
       }
@@ -736,7 +758,34 @@ export class SaveManager {
     this.data = this.freshSave();
   }
 
-  constructor(private storage: StorageLike | null = typeof localStorage !== "undefined" ? localStorage : null) {
+  constructor(private storage: StorageLike | null = typeof localStorage !== "undefined" ? localStorage : null, mode?: GameMode) {
+    this.mode = mode ?? this.readMode();
+    this.activeSlot = this.readActiveSlot();
+    this.data = this.loadSlot(this.activeSlot);
+  }
+
+  private readMode(): GameMode {
+    try {
+      return this.storage?.getItem(GAME_MODE_KEY) === "infiltrate" ? "infiltrate" : "escape";
+    } catch {
+      return "escape";
+    }
+  }
+
+  /**
+   * Switch to the other mode's save files: the current slot is written first,
+   * then that mode's last-used slot is loaded. Progress never crosses over.
+   */
+  setMode(mode: GameMode): void {
+    if (mode !== "escape" && mode !== "infiltrate") return;
+    if (mode === this.mode) return;
+    if (this.slotExists(this.activeSlot)) this.save();
+    this.mode = mode;
+    try {
+      this.storage?.setItem(GAME_MODE_KEY, mode);
+    } catch {
+      // ignore
+    }
     this.activeSlot = this.readActiveSlot();
     this.data = this.loadSlot(this.activeSlot);
   }
@@ -748,7 +797,7 @@ export class SaveManager {
   private readActiveSlot(): number {
     if (!this.storage) return 1;
     try {
-      const raw = this.storage.getItem(ACTIVE_SLOT_KEY);
+      const raw = this.storage.getItem(activeSlotKey(this.mode));
       if (!raw) return 1;
       const parsed = parseInt(raw, 10);
       return parsed >= 1 && parsed <= SAVE_SLOTS_COUNT ? parsed : 1;
@@ -758,7 +807,7 @@ export class SaveManager {
   }
 
   getSlotKey(slot: number): string {
-    return getSlotKey(slot);
+    return getSlotKey(slot, this.mode);
   }
 
   slotExists(slot: number): boolean {
@@ -798,7 +847,7 @@ export class SaveManager {
     this.activeSlot = slot;
     if (this.storage) {
       try {
-        this.storage.setItem(ACTIVE_SLOT_KEY, String(slot));
+        this.storage.setItem(activeSlotKey(this.mode), String(slot));
       } catch {
         // ignore
       }

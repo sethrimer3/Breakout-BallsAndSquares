@@ -27,6 +27,13 @@ npm run preview
 
 ---
 
+## Game Modes
+
+The main menu has two modes with **separate save files** (same upgrade tree and weapons, no shared progress):
+
+- **Escape** — the lab campaign described below: soldiers bounce through the hand-made lab.
+- **Infiltrate** — an auto-scroller. Landscape screens scroll sideways, portrait screens scroll down. Soldiers walk forward on their own, shoot the nearest block ahead (or the Blight wall chasing them if it is closer), and dash into blocks they are stuck on, which triggers Escape's bounce upgrades. Terrain streams in ahead and gets a tier tougher every ~170 cells. There is no manual movement: tap to focus fire on a spot for 4 seconds. Code: `src/world/InfiltrateWorld.ts` (corridor, streaming, Blight wall, rebase) and `src/systems/InfiltrateSquad.ts` (walking, targeting, dashes, focus).
+
 ## Controls
 
 | Input | Action |

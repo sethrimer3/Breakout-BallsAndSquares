@@ -185,6 +185,13 @@ export class PixelWorld implements SolidQuery {
   originY: number;
   /** Tier of a lab world's first band minus one (zone 1: 0, zone 2: 3). */
   tierBase = 0;
+  /**
+   * Infiltrate mode: the block tier (1..11) of every cell, painted by the
+   * streaming generator. When set it overrides lab sectors and depth bands.
+   */
+  tierMap: Uint8Array | null = null;
+  /** Ambient light color override (Infiltrate's corridor is a little less pitch black). */
+  ambientRgb: readonly [number, number, number] | null = null;
   /** Inclusive bounds of the starting room, in cells. */
   roomX0: number;
   roomY0: number;
@@ -446,6 +453,7 @@ export class PixelWorld implements SolidQuery {
    * elsewhere it follows depth from the center.
    */
   zoneAt(cx: number, cy: number): 0 | 1 | 2 {
+    if (this.tierMap) return ((this.fillTierAt(cx, cy) - 1) % 3) as 0 | 1 | 2;
     const frame = this.labLayout?.frame;
     if (frame) return sectorZone(frame.def, nearestSector(frame, cx, cy));
     return zoneForDepth(this.depthOf(cx, cy));
@@ -453,6 +461,10 @@ export class PixelWorld implements SolidQuery {
 
   /** Terrain tier (1..11) of an ordinary block at a cell. */
   fillTierAt(cx: number, cy: number): number {
+    if (this.tierMap) {
+      const x = Math.max(0, Math.min(this.width - 1, cx)), y = Math.max(0, Math.min(this.height - 1, cy));
+      return this.tierMap[y * this.width + x] || 1;
+    }
     return this.tierBase + this.zoneAt(cx, cy) + 1;
   }
 
@@ -483,6 +495,7 @@ export class PixelWorld implements SolidQuery {
 
   /** Health of an ordinary block at a cell (no walls, doors or special materials). */
   blockHealthAt(cx: number, cy: number): number {
+    if (this.tierMap) return tierHealth(this.fillTierAt(cx, cy));
     if (this.labLayout?.frame) return tierHealth(this.fillTierAt(cx, cy), this.tierProgress(cx, cy));
     return maxHealthForDistance(this.distanceOf(cx, cy));
   }
@@ -494,6 +507,7 @@ export class PixelWorld implements SolidQuery {
 
   maxHealthAt(cx: number, cy: number): number {
     if (this.inBounds(cx,cy) && this.boundary[cy*this.width+cx]) return 65535;
+    if (this.tierMap) return tierHealth(this.fillTierAt(cx, cy));
     if (this.labLayout?.frame) return this.labMaxHealthAt(cx, cy);
     const dist = this.distanceOf(cx, cy);
     if (this.inBounds(cx, cy)) {
@@ -831,6 +845,11 @@ export class PixelWorld implements SolidQuery {
     }
     core.alive = false;
     return core;
+  }
+
+  /** Tell listeners a cell was rewritten directly (streamed-in terrain). */
+  notifyCell(cx: number, cy: number): void {
+    this.emit(cx, cy, "set");
   }
 
   private emit(cx: number, cy: number, kind: CellChangeKind, sx?: number, sy?: number): void {
