@@ -40,6 +40,14 @@ export class LootSystem {
 
   private readonly bonusCarry = [0, 0, 0, 0, 0];
 
+  /** Move every pickup by (-dx, -dy) (Infiltrate corridor rebase). */
+  shift(dx: number, dy: number): void {
+    for (let i = 0; i < this.count; i++) {
+      this.x[i] -= dx;
+      this.y[i] -= dy;
+    }
+  }
+
   /** Per-step collection counters populated by `update()`. */
   collectedGold = 0;
   collectedCrystals = 0;

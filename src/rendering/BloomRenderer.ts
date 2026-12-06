@@ -106,7 +106,7 @@ export class BloomRenderer {
     const cs = w.cellSize;
     const z = cam.zoom;
     const unit = cs * z;
-    const fog = game.devMapAccess ? undefined : game.fog;
+    const fog = game.fogOff ? undefined : game.fog;
     for (const n of visibleRoomLightIndices(w, cam)) {
       const l = w.roomLights[n];
       if (l.kind === LIGHT_KIND.wash || l.kind === LIGHT_KIND.blight) continue;

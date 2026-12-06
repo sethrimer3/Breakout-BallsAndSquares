@@ -11,6 +11,7 @@ import { drawShuriken } from "./ShurikenRenderer";
 import { drawGoo } from "./GooRenderer";
 import { LateAtmosphere } from "./LateAtmosphere";
 import { drawPortalPreview, drawSpawnDenied, drawSpawnPortal } from "./PortalRenderer";
+import { SQUAD } from "../systems/InfiltrateSquad";
 import { bayer, drawPixelSprite, fillArtPixel, pixelDiscSprite } from "./pixelFx";
 import { worldAtmosphere } from "../world/worldAtmosphere";
 import { LootKind } from "../entities/LootSystem";
@@ -234,7 +235,7 @@ export class Renderer {
     this.lightRenderer.renderLighting(ctx, game, this.dpr);
     { const end = performance.now(); if (metrics) metrics.lightingMs = end - passStart; passStart = end; }
     this.lateAtmosphere.drawAtmosphere(ctx, cam, game.world, atmosphere, this.motion.matches ? 0 : performance.now() / 1000);
-    const fog = game.devMapAccess ? undefined : game.fog;
+    const fog = game.fogOff ? undefined : game.fog;
     game.terrain.drawLabGlow(ctx, cam, game.runStats.time);
     game.terrain.drawPanels(ctx, cam, performance.now() / 1000, false, fog);
     game.terrain.drawLabLights(ctx, cam, performance.now() / 1000, this.motion.matches, fog);
@@ -284,7 +285,7 @@ export class Renderer {
     drawMapBoundary(ctx, game.world, cam);
 
     // 4) Fog of war over the whole world; the aim indicator stays readable on top.
-    if (!game.devMapAccess) {
+    if (!game.fogOff) {
       this.fogRenderer.draw(ctx, cam);
       game.terrain.drawBlightThroughFog(ctx, cam);
     }
@@ -307,7 +308,7 @@ export class Renderer {
     drawGoo(ctx, cam, game.combat.goo, still, game.lighting.quality === "low");
     this.drawTurrets();
     game.late.drawOverlay(ctx, cam);
-    this.damageNumberRenderer.draw(ctx, cam, game.damageNumbers, this.motion.matches, game.devMapAccess ? undefined : game.fog);
+    this.damageNumberRenderer.draw(ctx, cam, game.damageNumbers, this.motion.matches, game.fogOff ? undefined : game.fog);
     this.drawAimIndicator();
     this.drawGateNotice();
     drawSpecialNotice(ctx, cam, game.specialNotice, game.runStats.time);
@@ -1535,9 +1536,45 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * Infiltrate: a pixel bracket reticle on the focus-fire spot (shrinks in as
+   * it fades) and a faint one under the cursor showing where a tap would land.
+   */
+  private drawFocusReticle(): void {
+    const { ctx, game } = this;
+    const cam = game.camera;
+    const squad = game.squad!;
+    const px = Math.max(1, Math.round(cam.zoom));
+    const bracket = (wx: number, wy: number, halfWorld: number, color: string, alpha: number): void => {
+      const cx = Math.round(cam.worldToScreenX(wx)), cy = Math.round(cam.worldToScreenY(wy));
+      const h = Math.round(halfWorld * cam.zoom), arm = Math.max(2 * px, Math.round(h * 0.45));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+        const x = cx + sx * h, y = cy + sy * h;
+        ctx.fillRect(sx < 0 ? x : x - arm + px, sy < 0 ? y : y - px + 1, arm, px);
+        ctx.fillRect(sx < 0 ? x : x - px + 1, sy < 0 ? y : y - arm + px, px, arm);
+      }
+      ctx.fillRect(cx - px / 2, cy - px / 2, px, px);
+      ctx.globalAlpha = 1;
+    };
+    const f = squad.focus;
+    if (f) {
+      const life = Math.max(0, Math.min(1, f.t / SQUAD.focusSeconds));
+      bracket(f.x, f.y, 5 + 5 * life, "#ffd84d", 0.35 + 0.6 * life);
+    }
+    if (game.input.mouseInside && game.canPlaceSoldier()) {
+      bracket(cam.screenToWorldX(game.input.mouseX), cam.screenToWorldY(game.input.mouseY), 6, "#ffe9a6", 0.35);
+    }
+  }
+
   private drawAimIndicator(): void {
     const { ctx, game } = this;
     const cam = game.camera;
+    if (game.squad) {
+      this.drawFocusReticle();
+      return;
+    }
 
     const now = performance.now() / 1000;
     const denied = game.spawnDenied;

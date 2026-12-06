@@ -226,7 +226,7 @@ export class LightRenderer {
       }
     }
 
-    const [ar, ag, ab] = worldAtmosphere(game.world, cam.x, cam.y)?.ambient ?? LIGHT.ambientRgb;
+    const [ar, ag, ab] = worldAtmosphere(game.world, cam.x, cam.y)?.ambient ?? game.world.ambientRgb ?? LIGHT.ambientRgb;
     const ambient = `rgb(${ar}, ${ag}, ${ab})`;
 
     // Reuse the ambient-colored silhouette while camera, size and terrain opacity
@@ -380,7 +380,7 @@ export class LightRenderer {
     }
     // Ceiling panels: cached shadow-traced pools, so lab equipment and walls cast shadows.
     const now = performance.now() / 1000;
-    const fog = game.devMapAccess ? undefined : game.fog;
+    const fog = game.fogOff ? undefined : game.fog;
     for (const n of visibleRoomLightIndices(game.world, cam)) {
       const f = game.lighting.fixtures[n];
       if (!f || !f.poly) continue;
@@ -590,7 +590,7 @@ export class LightRenderer {
     const cam = game.camera;
     const vx0 = cam.screenToWorldX(0), vy0 = cam.screenToWorldY(0);
     const vx1 = cam.screenToWorldX(cam.viewW), vy1 = cam.screenToWorldY(cam.viewH);
-    const fog = game.devMapAccess ? undefined : game.fog;
+    const fog = game.fogOff ? undefined : game.fog;
     for (const n of visibleRoomLightIndices(world, cam)) {
       const f = lighting.fixtures[n];
       if (!f || !f.poly || f.lit.count === 0) continue;

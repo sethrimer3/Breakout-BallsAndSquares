@@ -266,43 +266,37 @@ export class HUD {
     window.addEventListener("resize",()=>requestAnimationFrame(refresh));
   }
 
-  update(game: Game, now: number, force = false): void {
-    if (!force && now - this.lastUpdate < 80) return;
-    this.lastUpdate = now;
-    this.deploymentGuide.classList.toggle("hidden", !game.canPlaceSoldier());
+  /**
+   * Infiltrate: the meter shows how close the Blight wall is behind the squad
+   * and how fast it is coming. There is no portal, so the launch button hides.
+   */
+  private updateWallMeter(game: Game): void {
+    this.launchBtn.classList.add("hidden");
+    const inf = game.infiltrate!;
+    const cs = game.world.cellSize;
+    let back = Infinity;
+    for (const s of game.soldiers) if (s.alive) back = Math.min(back, inf.along(s.x, s.y) / cs);
+    const gap = Number.isFinite(back) ? Math.max(0, back - inf.meanFront()) : 0;
+    const danger = Math.max(0, Math.min(1, 1 - gap / 30));
+    const grace = Math.max(0, game.stats.blightGraceSeconds - game.runStats.time);
+    this.growthFillEl.style.width = `${(danger * 100).toFixed(1)}%`;
+    this.growthSurgeEl.style.width = "0%";
+    let stageClass = "stage-creeping", stageLabel = `WALL ${Math.round(gap)}m BEHIND`;
+    if (grace > 0) { stageClass = "stage-dormant"; stageLabel = `GRACE ${grace.toFixed(0)}S`; }
+    else if (danger > 0.8) { stageClass = "stage-critical"; stageLabel = "SQUISHED!!"; }
+    else if (danger > 0.5) stageClass = "stage-surging";
+    this.growthRateEl.textContent = `${game.wallSpeed.toFixed(1)} /S`;
+    const growthClass = `growth-meter ${stageClass}`;
+    if (growthClass !== this.lastGrowthClass) {
+      this.growthMeterEl.className = growthClass;
+      this.lastGrowthClass = growthClass;
+    }
+    this.growthStageEl.textContent = stageLabel;
+  }
+
+  /** Escape: the Blight growth-rate meter, filling toward OVERDRIVE. */
+  private updateGrowthMeter(game: Game): void {
     const s = game.runStats;
-    const alive = game.soldiers.filter((x) => x.alive).length;
-    this.fields.time.textContent = fmtTime(s.time);
-    this.boxes.speedrun.classList.toggle("hidden", !game.save.data.speedrun.enabled);
-    this.fields.speedrun.textContent = formatSpeedrunTime(game.save.data.speedrun.elapsedMs);
-    this.boxes.speedrun.title = "Total active run time";
-    this.fields.pixels.textContent = s.pixelsDestroyed.toLocaleString();
-    this.fields.currency.textContent = s.currency.toLocaleString();
-
-    const totalCrystals = game.crystals + s.crystals;
-    const focus = game.getCommander();
-    const wx = focus?.x ?? game.world.roomCenterX, wy = focus?.y ?? game.world.roomCenterY;
-    this.fields.area.textContent = `W${game.labDef.id} · Z${game.world.fillTierAt(Math.floor(wx / game.world.cellSize), Math.floor(wy / game.world.cellSize))}`;
-    const showCrystals = totalCrystals > 0 || s.maxDepth >= TERRAIN.zone2Depth || game.bests.depth >= TERRAIN.zone2Depth;
-    this.boxes.crystals.classList.toggle("hidden", !showCrystals);
-    this.fields.crystals.textContent = `${s.crystals} (${game.crystals})`;
-
-    const showGreen = game.greenCrystals + s.greenCrystals > 0 || s.maxDepth >= TERRAIN.zone3Depth || game.bests.depth >= TERRAIN.zone3Depth;
-    this.boxes.greenCrystals.classList.toggle("hidden", !showGreen);
-    this.fields.greenCrystals.textContent = `${s.greenCrystals} (${game.greenCrystals})`;
-    this.boxes.essence.classList.toggle("hidden", game.essence + s.essence <= 0);
-    this.boxes.biomass.classList.toggle("hidden", game.biomass + s.biomass <= 0);
-    this.fields.biomass.textContent = `${s.biomass} (${game.biomass})`;
-    this.fields.exotic.textContent = String(game.save.data.exoticMatter);
-    this.boxes.exotic.classList.toggle("hidden", game.save.data.exoticMatter === 0);
-    this.fields.essence.textContent = `${s.essence} (${game.essence})`;
-
-    this.fields.bank.textContent = game.bank.toLocaleString();
-    this.fields.depth.textContent = `${s.maxDepth}`;
-    this.fields.soldiers.textContent = `${alive} / +${game.reserves}`;
-
-    this.growthMeterEl.style.display = game.labDef.framework ? "none" : "";
-    if (game.labDef.framework) return;
 
     // Dramatic Growth Rate meter update. It fills toward OVERDRIVE, then empties
     // and refills with the walls' own replication rate under a surge effect.
@@ -353,8 +347,50 @@ export class HUD {
     }
     this.growthStageEl.textContent = stageLabel;
 
+  }
+
+  update(game: Game, now: number, force = false): void {
+    if (!force && now - this.lastUpdate < 80) return;
+    this.lastUpdate = now;
+    this.deploymentGuide.classList.toggle("hidden", !game.canPlaceSoldier() || !!game.infiltrate);
+    const s = game.runStats;
+    const alive = game.soldiers.filter((x) => x.alive).length;
+    this.fields.time.textContent = fmtTime(s.time);
+    this.boxes.speedrun.classList.toggle("hidden", !game.save.data.speedrun.enabled);
+    this.fields.speedrun.textContent = formatSpeedrunTime(game.save.data.speedrun.elapsedMs);
+    this.boxes.speedrun.title = "Total active run time";
+    this.fields.pixels.textContent = s.pixelsDestroyed.toLocaleString();
+    this.fields.currency.textContent = s.currency.toLocaleString();
+
+    const totalCrystals = game.crystals + s.crystals;
+    const focus = game.getCommander();
+    const wx = focus?.x ?? game.world.roomCenterX, wy = focus?.y ?? game.world.roomCenterY;
+    const tierHere = game.world.fillTierAt(Math.floor(wx / game.world.cellSize), Math.floor(wy / game.world.cellSize));
+    this.fields.area.textContent = game.infiltrate ? `INFILTRATE · Z${tierHere}` : `W${game.labDef.id} · Z${tierHere}`;
+    const showCrystals = totalCrystals > 0 || s.maxDepth >= TERRAIN.zone2Depth || game.bests.depth >= TERRAIN.zone2Depth;
+    this.boxes.crystals.classList.toggle("hidden", !showCrystals);
+    this.fields.crystals.textContent = `${s.crystals} (${game.crystals})`;
+
+    const showGreen = game.greenCrystals + s.greenCrystals > 0 || s.maxDepth >= TERRAIN.zone3Depth || game.bests.depth >= TERRAIN.zone3Depth;
+    this.boxes.greenCrystals.classList.toggle("hidden", !showGreen);
+    this.fields.greenCrystals.textContent = `${s.greenCrystals} (${game.greenCrystals})`;
+    this.boxes.essence.classList.toggle("hidden", game.essence + s.essence <= 0);
+    this.boxes.biomass.classList.toggle("hidden", game.biomass + s.biomass <= 0);
+    this.fields.biomass.textContent = `${s.biomass} (${game.biomass})`;
+    this.fields.exotic.textContent = String(game.save.data.exoticMatter);
+    this.boxes.exotic.classList.toggle("hidden", game.save.data.exoticMatter === 0);
+    this.fields.essence.textContent = `${s.essence} (${game.essence})`;
+
+    this.fields.bank.textContent = game.bank.toLocaleString();
+    this.fields.depth.textContent = `${s.maxDepth}`;
+    this.fields.soldiers.textContent = `${alive} / +${game.reserves}`;
+
+    this.growthMeterEl.style.display = game.labDef.framework && !game.infiltrate ? "none" : "";
+    if (game.infiltrate) this.updateWallMeter(game);
+    else if (!game.labDef.framework) this.updateGrowthMeter(game);
+
     // Reserve launch button on the right side.
-    if (game.reserves > 0 && game.canDeploy && !game.runOver) {
+    if (game.reserves > 0 && game.canDeploy && !game.runOver && !game.infiltrate) {
       this.launchBtn.classList.remove("hidden");
       this.launchCountEl.textContent = `${game.reserves}`;
     } else {
@@ -362,6 +398,9 @@ export class HUD {
     }
 
     this.followBtn.classList.toggle("active", game.camera.following);
+    // Infiltrate has no manual movement, formations or free camera (yet).
+    this.tacticalBar.classList.toggle("hidden", !!game.infiltrate);
+    this.followBtn.classList.toggle("hidden", !!game.infiltrate);
 
     this.autoMoveCheck.checked = game.autoMove;
     const hasLine = game.upgrades.levelOf("formation_line") > 0;
@@ -461,6 +500,7 @@ export class HUD {
     if (this.helpOpen) {
       let status = "";
       if (game.paused && !game.runOver) status = "PAUSED — Press Space or Esc to resume";
+      else if (game.infiltrate) status = "INFILTRATE — the squad marches and shoots on its own. Tap to focus fire.";
       else if (!game.autoMove) {
         const cmdr = game.getCommander();
         status = cmdr

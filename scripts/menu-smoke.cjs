@@ -44,6 +44,9 @@ try{
  if(await page.locator('.main-overlay .settings-panel').isVisible())await page.keyboard.press('Escape');
  const settingsFocus=await page.evaluate(()=>document.activeElement?.getAttribute('data-act'));
  assert.equal(settingsFocus,'settings');await page.keyboard.press('Tab');
+ // The Escape / Infiltrate mode tabs come next, then the profile cards.
+ assert.equal(await page.evaluate(()=>document.activeElement?.dataset.mode),'escape','Tab must reach the mode tabs');
+ await page.keyboard.press('Tab');await page.keyboard.press('Tab');
  assert.equal(await page.evaluate(()=>document.activeElement?.classList.contains('profile-open')),true,'Tab must navigate profile cards');
  // Clicking a profile now creates/opens it directly, with no second deploy button.
  await page.getByRole('button',{name:'Create Profile 1',exact:true}).click();
