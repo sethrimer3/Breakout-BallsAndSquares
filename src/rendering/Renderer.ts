@@ -217,7 +217,11 @@ export class Renderer {
 
     game.terrain.drawFloor(ctx, cam);
     // Bumps in the floor catch nearby lights (before the lightmap tints and shadows them).
-    if (game.floorRelief) this.floorRelief.draw(ctx, game, this.dpr);
+    if (game.floorRelief) {
+      const start = performance.now();
+      this.floorRelief.draw(ctx, game, this.dpr);
+      if (metrics) metrics.floorReliefMs = performance.now() - start;
+    }
     game.terrain.draw(ctx, cam, game.showChunkBorders);
     { const start = performance.now(); this.drawSubPixels(); if (metrics) metrics.subPixelDrawMs = performance.now() - start; }
     this.drawDoors();

@@ -5,7 +5,7 @@ export const FRAME_PHASES = [
   "fogRenderMs", "blightEdgesMs", "actorsAndUiMs", "hudAudioMs",
   // These overlap the containing simulation/lighting stages; do not sum them again.
   "fogUpdateMs", "airMappingMs", "growthUpdateMs", "lightingMaskMs",
-  "wardenDrawMs", "subPixelDrawMs", "subPixelSimulationMs",
+  "wardenDrawMs", "subPixelDrawMs", "subPixelSimulationMs", "floorReliefMs",
 ] as const;
 export const FRAME_COUNTS = [
   "simulationSteps", "clampedWallTimeMs", "discardedSimulationMs", "terrainChunksRebuilt", "terrainChunksPending", "visibleTerrainChunksPending",

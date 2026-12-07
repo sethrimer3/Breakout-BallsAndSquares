@@ -30,3 +30,14 @@ it('flushes only rectangles intersecting the sampled cells and preserves off-scr
   regions.mark(89, 90, 93, 93);
   expect(take(regions)).toEqual([[7, 7, 7, 7], [8, 7, 8, 7], [7, 8, 7, 8], [89, 90, 93, 93]]);
 });
+
+it('publishes a small view from a large backlog and keeps the rest pending', () => {
+  const regions = new FloorRegions(80, 80);
+  regions.mark(0, 0, 79, 79);
+  const visible: number[][] = [];
+  const view = { x0: 8, y0: 8, x1: 23, y1: 23 };
+  regions.flush((...rect) => visible.push(rect), view);
+  expect(visible).toEqual([[8, 8, 15, 15], [16, 8, 23, 15], [8, 16, 15, 23], [16, 16, 23, 23]]);
+  regions.flush(() => { throw new Error('visible floor was already published'); }, view);
+  expect(take(regions)).toHaveLength(96);
+});

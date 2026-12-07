@@ -56,6 +56,23 @@ function lateCellFeature(frame: LabFrame, cx: number, cy: number): LateFeature {
   return "solid";
 }
 
+/** Contact shadow of each combination of the eight neighbouring solid cells. */
+const FLOOR_CONTACT_SHADOW = new Float64Array(256 * TEX * TEX);
+const FLOOR_CONTACT_WEIGHT = [0.5, 0.72, 0.9, 1] as const;
+for (let neighbours = 0; neighbours < 256; neighbours++) {
+  for (let y = 0; y < TEX; y++) for (let x = 0; x < TEX; x++) {
+    const r = TEX - 1 - x, b = TEX - 1 - y;
+    const distances = [y, b, x, r, x + y, r + y, x + b, r + b];
+    let nearest = 3;
+    for (let side = 0; side < 8; side++) {
+      const distance = distances[side];
+      // Diagonal contact reaches one texel less than a wall face.
+      if ((neighbours & (1 << side)) && (side < 4 || distance < 2)) nearest = Math.min(nearest, distance);
+    }
+    FLOOR_CONTACT_SHADOW[neighbours * TEX * TEX + y * TEX + x] = FLOOR_CONTACT_WEIGHT[nearest];
+  }
+}
+
 /** How large the burning dimension's noise reads through a Blight edge. */
 const EDGE_FIRE_RATIO = 0.7;
 /** Steps a second the edge fire redraws at (motion, not camera, drives this). */
@@ -364,10 +381,14 @@ export class TerrainRenderer {
     const frame = w.labLayout?.frame;
     const lateEnv = frame?.def.environment;
     const seed = w.labLayout?.seed ?? 0;
-    // Wear for every cell this paint reads: neighbours and their plates' centres too.
-    const wear = floorWear(w, x0 - 5, y0 - 5, x1 + 5, y1 + 5);
-    const wearAt = (x: number, y: number): number =>
-      wear.data[(Math.min(wear.y0 + wear.height - 1, y) - wear.y0) * wear.width + (Math.min(wear.x0 + wear.width - 1, x) - wear.x0)];
+    // Exposed stone, machinery and bare rock don't need deck wear. Only build
+    // its neighbourhood when the paint finds a plate or a bordering plate.
+    let wear: ReturnType<typeof floorWear> | undefined;
+    const wearAt = (x: number, y: number): number => {
+      wear ??= floorWear(w, x0 - 5, y0 - 5, x1 + 5, y1 + 5);
+      return wear.data[(Math.min(wear.y0 + wear.height - 1, y) - wear.y0) * wear.width +
+        (Math.min(wear.x0 + wear.width - 1, x) - wear.x0)];
+    };
     const c: [number, number, number] = [0, 0, 0];
     const solid = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < W && y < w.height && w.health[y * W + x] > 0;
     const tube = w.startingTube;
@@ -388,7 +409,6 @@ export class TerrainRenderer {
       if (m === FLOOR_MAT.stone && w.health[y * W + x] > 0) return FLOOR_MAT.none;
       return m;
     };
-    const near = (dist: number): number => (dist === 0 ? 0.5 : dist === 1 ? 0.72 : 0.9);
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
         const ci = cy * W + cx;
@@ -398,17 +418,15 @@ export class TerrainRenderer {
         const mat = matAt(cx, cy);
         this.floorMat[ci] = mat;
         if (mat === FLOOR_MAT.none) continue;
-        const cellWear = d === 0 && mat === FLOOR_MAT.metal ? 0 : wearAt(cx, cy);
+        const cellWear = mat === FLOOR_MAT.metal && d !== 0 ? wearAt(cx, cy) : 0;
         const lateTier = lateEnv && frame ? lateBlendedTier(frame, cx, cy) : 0;
         // Walls standing next to this cell, for the contact shadow.
-        const nU = solid(cx, cy - 1);
-        const nD = solid(cx, cy + 1);
-        const nL = solid(cx - 1, cy);
-        const nR = solid(cx + 1, cy);
-        const nUL = solid(cx - 1, cy - 1);
-        const nUR = solid(cx + 1, cy - 1);
-        const nDL = solid(cx - 1, cy + 1);
-        const nDR = solid(cx + 1, cy + 1);
+        const neighbours =
+          Number(solid(cx, cy - 1)) | (Number(solid(cx, cy + 1)) << 1) |
+          (Number(solid(cx - 1, cy)) << 2) | (Number(solid(cx + 1, cy)) << 3) |
+          (Number(solid(cx - 1, cy - 1)) << 4) | (Number(solid(cx + 1, cy - 1)) << 5) |
+          (Number(solid(cx - 1, cy + 1)) << 6) | (Number(solid(cx + 1, cy + 1)) << 7);
+        const contactRow = neighbours * TEX * TEX;
         // Stone beside a deck plate lies in the plate's shadow.
         const stone = mat === FLOOR_MAT.stone;
         const lipU = stone && matAt(cx, cy - 1) === FLOOR_MAT.metal;
@@ -448,17 +466,7 @@ export class TerrainRenderer {
             c[0] = p[0]; c[1] = p[1]; c[2] = p[2];
             v *= 0.94 + hash2(gx, gy, 77) * 0.12;
           }
-          // Contact shadow: darkest against the wall, fading over half a cell.
-          let ao = 1;
-          if (nU && ty < 3) ao = Math.min(ao, near(ty));
-          if (nD && ty > 0) ao = Math.min(ao, near(TEX - 1 - ty));
-          if (nL && tx < 3) ao = Math.min(ao, near(tx));
-          if (nR && tx > 0) ao = Math.min(ao, near(TEX - 1 - tx));
-          if (nUL && tx + ty < 2) ao = Math.min(ao, near(tx + ty));
-          if (nUR && TEX - 1 - tx + ty < 2) ao = Math.min(ao, near(TEX - 1 - tx + ty));
-          if (nDL && tx + TEX - 1 - ty < 2) ao = Math.min(ao, near(tx + TEX - 1 - ty));
-          if (nDR && 2 * (TEX - 1) - tx - ty < 2) ao = Math.min(ao, near(2 * (TEX - 1) - tx - ty));
-          v *= ao;
+          v *= FLOOR_CONTACT_SHADOW[contactRow + k];
           const p = (((cy - y0) * TEX + ty) * iw + (cx - x0) * TEX + tx) * 4;
           data[p] = Math.min(255, c[0] * v);
           data[p + 1] = Math.min(255, c[1] * v);
@@ -1113,25 +1121,42 @@ export class TerrainRenderer {
     // This cache changes with its terrain chunk, never by scanning the view.
     let cells = this.blightCells[k];
     let count = this.blightCellCounts[k];
-    const geometry = this.chunks.geometryDirty[k];
+    if (this.chunks.geometryDirty[k]) {
+      const subWidth = world.subWidth;
+      for (let ly = y0; ly <= y1; ly++) for (let lx = x0; lx <= x1; lx++) {
+        const ci = ly * cs + lx;
+        const cx = kx * cs + lx, cy = ky * cs + ly;
+        if (cx >= W || cy >= world.height) continue;
+        const previous = cells?.[ci] ?? 0;
+        let mask: number;
+        if (health[cy * W + cx] > 0) {
+          // All four fine cells share the parent block's classification.
+          mask = world.isBlightAt(cx, cy) ? 15 : 0;
+        } else {
+          const top = cy * 2 * subWidth + cx * 2, bottom = top + subWidth;
+          mask = Number(world.isPinkSub(top)) | (Number(world.isPinkSub(top + 1)) << 1) |
+            (Number(world.isPinkSub(bottom)) << 2) | (Number(world.isPinkSub(bottom + 1)) << 3);
+        }
+        if (mask === previous) continue;
+        cells ??= new Uint8Array(cs * cs);
+        cells[ci] = mask;
+        count += Number(mask !== 0) - Number(previous !== 0);
+      }
+      this.blightCells[k] = count ? cells : null;
+      this.blightCellCounts[k] = count;
+    }
+    let canvas = this.blightCanvases[k];
+    if (!cells || !count) {
+      if (canvas) {
+        this.blightCanvases[k] = null;
+        this.blightCanvasCount--;
+      }
+      return;
+    }
     const halfTex = TEX / 2;
     for (let ly = y0; ly <= y1; ly++) for (let lx = x0; lx <= x1; lx++) {
-      const ci = ly * cs + lx;
-      const previous = cells?.[ci] ?? 0;
-      let mask = previous;
-      if (geometry) {
-        mask = 0;
-        for (let sub = 0; sub < 4; sub++) {
-          const sx = (kx * cs + lx) * 2 + (sub & 1);
-          const sy = (ky * cs + ly) * 2 + (sub >> 1);
-          if (world.isBlightSubAt(sx, sy)) mask |= 1 << sub;
-        }
-        if (mask !== previous) {
-          if (!cells) cells = new Uint8Array(cs * cs);
-          cells[ci] = mask;
-          count += (mask ? 1 : 0) - (previous ? 1 : 0);
-        }
-      }
+      const mask = cells[ly * cs + lx];
+      if (mask === 15) continue;
       for (let sub = 0; sub < 4; sub++) {
         if (mask & (1 << sub)) continue;
         const tx = lx * TEX + (sub & 1) * halfTex;
@@ -1141,20 +1166,13 @@ export class TerrainRenderer {
         }
       }
     }
-    this.blightCells[k] = count ? cells : null;
-    this.blightCellCounts[k] = count;
-    if (count) {
-      const canvas = this.blightCanvases[k] ?? document.createElement("canvas");
-      if (!this.blightCanvases[k]) {
-        canvas.width = canvas.height = texCs;
-        this.blightCanvasCount++;
-      }
-      canvas.getContext("2d")!.putImageData(this.image, 0, 0, tx0, ty0, tw, th);
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.width = canvas.height = texCs;
       this.blightCanvases[k] = canvas;
-    } else if (this.blightCanvases[k]) {
-      this.blightCanvases[k] = null;
-      this.blightCanvasCount--;
+      this.blightCanvasCount++;
     }
+    canvas.getContext("2d")!.putImageData(this.image, 0, 0, tx0, ty0, tw, th);
   }
 
   /** Albedo of a live half-size pixel, before relief shading. */
@@ -1273,6 +1291,9 @@ export class TerrainRenderer {
   }
 
   private buildEdgeMask(k: number, kx: number, ky: number): void {
+    // Edge pixels live inside the Blight cells. Neighbouring Blight can change
+    // an existing edge, but cannot draw one in an empty chunk.
+    if (!this.blightCellCounts[k] && !this.edgeLive[k] && !this.dormantLive[k]) return;
     const cs = this.chunks.chunkSize, subs = cs * 2;
     // Partial world-edge chunks retain the full scan's border conventions.
     const partial = (kx + 1) * cs > this.world.width || (ky + 1) * cs > this.world.height;

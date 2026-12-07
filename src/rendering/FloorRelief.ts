@@ -3,7 +3,7 @@ import type { CameraSystem } from "../systems/CameraSystem";
 import type { Game } from "../Game";
 import type { LightQuality } from "../systems/LightingSystem";
 import { LIGHT_KIND } from "../world/PixelWorld";
-import { visibleRoomLightIndices } from "./RoomLightIndex";
+import { roomLightIndicesInCells, visibleRoomLightIndices } from "./RoomLightIndex";
 import { TEX } from "./materials";
 import { FLOOR_MAT, metalHeight, stoneHeight } from "./floorMaterials";
 
@@ -211,15 +211,29 @@ export function addReliefLight(
     const row = (ty & wrap) * RELIEF_PERIOD;
     const matRow = ((ty / TEX) | 0) * matW;
     const out = y * fw;
-    for (let x = x0; x < x1; x++) {
-      const tx = x + fx0;
-      const dx = (lx - tx - 0.5) * inv;
-      const d2 = dx * dx + dy2;
-      if (d2 >= 1) continue;
-      // Each cell's material picks its own slope tile.
-      const s = (mat ? mat[matRow + ((tx / TEX) | 0)] * TILE_SIZE : 0) + row + (tx & wrap);
-      // Height rising toward the light means the surface faces away from it.
-      field[out + x] -= k * FALL_LUT[(d2 * LUT_SIZE) | 0] * (gx[s] * dx + gy[s] * dy);
+    // Clip away the corners of the light's bounding box. Rounding outwards
+    // keeps the original squared-distance test authoritative at the edge.
+    const reach = r * Math.sqrt(1 - dy2);
+    const left = Math.max(x0, Math.floor(lx - fx0 - 0.5 - reach));
+    const right = Math.min(x1, Math.ceil(lx - fx0 - 0.5 + reach));
+    // Floor type is constant across TEX texels. Skip the whole run under rock.
+    for (let start = left; start < right;) {
+      const tx0 = start + fx0;
+      const material = mat ? mat[matRow + ((tx0 / TEX) | 0)] : 0;
+      const end = mat ? Math.min(right, start + TEX - (tx0 & (TEX - 1))) : right;
+      if (!mat || material) {
+        const slopeRow = material * TILE_SIZE + row;
+        for (let x = start; x < end; x++) {
+          const tx = x + fx0;
+          const dx = (lx - tx - 0.5) * inv;
+          const d2 = dx * dx + dy2;
+          if (d2 >= 1) continue;
+          // Height rising toward the light means the surface faces away from it.
+          const s = slopeRow + (tx & wrap);
+          field[out + x] -= k * FALL_LUT[(d2 * LUT_SIZE) | 0] * (gx[s] * dx + gy[s] * dy);
+        }
+      }
+      start = end;
     }
   }
 }
@@ -241,6 +255,9 @@ export class FloorRelief {
   } | null = null;
   /** Whether a lit steady panel reaches the view this frame. */
   private fixedLit = false;
+  private readonly steadyLights: number[] = [];
+  private fixedCandidates: readonly number[] = [];
+  private fixedCandidateCount = 0;
 
   /** Collect the moving lights that reach the view; returns how many. */
   private gather(game: Game, cam: CameraSystem, vx0: number, vy0: number, vx1: number, vy1: number, now: number): number {
@@ -283,7 +300,8 @@ export class FloorRelief {
     const mats = game.terrain.floorMaterials;
     const fixtures = game.lighting.fixtures;
     const f = this.fixed;
-    const inside = f !== null && f.fixtures === fixtures && tx0 >= f.x0 && ty0 >= f.y0 && tx1 <= f.x1 && ty1 <= f.y1;
+    const inside = f !== null && f.fixtures === fixtures && this.fixedCandidateCount === fixtures.length &&
+      tx0 >= f.x0 && ty0 >= f.y0 && tx1 <= f.x1 && ty1 <= f.y1;
     let x0: number, y0: number, x1: number, y1: number;
     if (inside) ({ x0, y0, x1, y1 } = f!);
     else {
@@ -291,11 +309,16 @@ export class FloorRelief {
       x0 = Math.max(0, tx0 - mx); y0 = Math.max(0, ty0 - my);
       x1 = Math.min(game.world.width * TEX, tx1 + mx); y1 = Math.min(game.world.height * TEX, ty1 + my);
     }
+    if (!inside) {
+      this.fixedCandidates = roomLightIndicesInCells(game.world, x0 / TEX, y0 / TEX, x1 / TEX, y1 / TEX).slice();
+      this.fixedCandidateCount = fixtures.length;
+    }
     // Which steady panels light the box: they go out when shot or overgrown.
     let key = 0;
-    const lit: number[] = [];
+    const lit = this.steadyLights;
+    lit.length = 0;
     this.fixedLit = false;
-    for (let i = 0; i < fixtures.length; i++) {
+    for (const i of this.fixedCandidates) {
       const fx = fixtures[i];
       if (!fx || !steadyKind(fx.light.kind)) continue;
       const R = fx.radius / unit, cx = fx.x / unit, cy = fx.y / unit;
@@ -326,8 +349,6 @@ export class FloorRelief {
    */
   draw(ctx: CanvasRenderingContext2D, game: Game, dpr: number): void {
     if (typeof document === "undefined") return;
-    this.slopes ??= floorSlopeTiles();
-    const { gx, gy } = this.slopes;
     const mats = game.terrain.floorMaterials;
     const cam = game.camera;
     const world = game.world;
@@ -342,6 +363,8 @@ export class FloorRelief {
     const viewTexels = (vx1 - vx0) * (vy1 - vy0) / (unit * unit);
     if (viewTexels >= MAX_TEXELS) return;
     const fade = Math.min(1, (MAX_TEXELS - viewTexels) / (MAX_TEXELS - FADE_TEXELS));
+    this.slopes ??= floorSlopeTiles();
+    const { gx, gy } = this.slopes;
     const now = performance.now() / 1000;
     const n = this.gather(game, cam, vx0, vy0, vx1, vy1, now);
     this.syncFixed(game, now, vt0, vu0, vt1, vu1, unit);

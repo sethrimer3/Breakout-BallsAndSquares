@@ -69,6 +69,18 @@ describe("Floor relief", () => {
     expect(field.some((v) => v !== 0)).toBe(true);
   });
 
+  it("preserves a fractional light across cropped material runs", () => {
+    const { gx, gy } = floorSlopeTiles();
+    const mat = new Uint8Array([0, 1, 2, 3, 2, 0, 1, 1, 2, 3, 0, 2, 1, 2, 3, 0]);
+    const full = new Float32Array(16 * 16);
+    addReliefLight(full, 16, 16, 0, 0, 6.8, 9.2, 7.4, 0.67, gx, gy, mat, 4);
+    const cropped = new Float32Array(11 * 13);
+    addReliefLight(cropped, 11, 13, 3, 2, 6.8, 9.2, 7.4, 0.67, gx, gy, mat, 4);
+    for (let y = 0; y < 13; y++) {
+      expect(cropped.slice(y * 11, (y + 1) * 11)).toEqual(full.slice((y + 2) * 16 + 3, (y + 2) * 16 + 14));
+    }
+  });
+
   it("defaults on, persists off, and sanitizes bad values", () => {
     const store = new MemStorage();
     const s1 = new SaveManager(store);

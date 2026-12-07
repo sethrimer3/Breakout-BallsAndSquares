@@ -69,13 +69,17 @@ export class RoomLightIndex {
 const indices = new WeakMap<PixelWorld, { source: RoomLight[]; count: number; index: RoomLightIndex }>();
 
 /** Generation replaces roomLights; in-place appends also rebuild the shared index. */
-export function visibleRoomLightIndices(world: PixelWorld, cam: CameraSystem): readonly number[] {
+export function roomLightIndicesInCells(world: PixelWorld, x0: number, y0: number, x1: number, y1: number): readonly number[] {
   let cached = indices.get(world);
   if (!cached || cached.source !== world.roomLights || cached.count !== world.roomLights.length) {
     cached = { source: world.roomLights, count: world.roomLights.length,
       index: new RoomLightIndex(world.roomLights, world.width, world.height, world.cellSize) };
     indices.set(world, cached);
   }
-  return cached.index.query(cam.screenToWorldX(0) / world.cellSize - 2, cam.screenToWorldY(0) / world.cellSize - 2,
+  return cached.index.query(x0, y0, x1, y1);
+}
+
+export function visibleRoomLightIndices(world: PixelWorld, cam: CameraSystem): readonly number[] {
+  return roomLightIndicesInCells(world, cam.screenToWorldX(0) / world.cellSize - 2, cam.screenToWorldY(0) / world.cellSize - 2,
     cam.screenToWorldX(cam.viewW) / world.cellSize + 2, cam.screenToWorldY(cam.viewH) / world.cellSize + 2);
 }
