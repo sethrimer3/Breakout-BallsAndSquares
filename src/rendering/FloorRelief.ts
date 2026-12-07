@@ -1,0 +1,375 @@
+import { hash2 } from "../core/math";
+import type { CameraSystem } from "../systems/CameraSystem";
+import type { Game } from "../Game";
+import type { LightQuality } from "../systems/LightingSystem";
+import { LIGHT_KIND } from "../world/PixelWorld";
+import { visibleRoomLightIndices } from "./RoomLightIndex";
+import { TEX } from "./materials";
+
+/**
+ * A bump map for the lab floors: a fine concrete relief (soft lumps, grain,
+ * pits and hairline scratches) that catches every nearby light, so the side
+ * of each bump facing a soldier's glow, a muzzle flash, a fire or a ceiling
+ * panel brightens and the side facing away darkens.
+ *
+ * Inspired by Tower Defense's `GroundRelief` (height from a texture, slope
+ * against the direction to each light, a grazing light height), but the
+ * world here is far too big for world-sized masks and its view moves and
+ * zooms, so:
+ * - The height map is one small seamless tile (`RELIEF_PERIOD` floor texels),
+ *   repeated across the world, its slope baked once (`reliefSlopes`).
+ * - The light is worked out on the CPU in floor-texel space (four texels a
+ *   cell), only over the lit part of the view: each light adds its falloff
+ *   times the slope toward it (`addReliefLight`, no square roots), so a few
+ *   tens of thousands of texels at the default zoom. Zoomed far out, where
+ *   the bumps are too fine to see, it fades away rather than grow.
+ * - The steady ceiling panels are added once into a cached field padded
+ *   round the view; floor-texel space doesn't change with zoom, so it lasts
+ *   until the view leaves it or a panel goes out. Only soldiers, muzzle
+ *   flashes, fires and flickering lights are added each frame.
+ * - The result is one small image, uploaded and scaled up crisply like the
+ *   floor itself.
+ *
+ * It is drawn onto the albedo scene right after the floor and before the
+ * lightmap multiply, so the light's colour, its shadows and the fog all
+ * apply to the relief for free: a bump behind a wall stays dark.
+ */
+
+/** Height tile edge, in floor texels: a power of two and a multiple of `TEX` (32 cells). */
+export const RELIEF_PERIOD = 128;
+/** The light's height over the floor, as a share of its reach: lower is more grazing. */
+const LIGHT_HEIGHT = 0.24;
+/** Highlight colour the lit faces lean toward (the lightmap tints it after). */
+const LIT_RGB = [226, 222, 212] as const;
+/** How strongly lit and shaded faces show. */
+const LIT = 0.38;
+const SHADE = 0.48;
+/** Ceiling panels' share of the relief light (they are broad and soft). */
+const PANEL_K = 0.75;
+/** Spare floor texels cached round the view for the steady panels, as a share of the view. */
+const FIXED_MARGIN = 0.35;
+/**
+ * Floor texels in view at which the relief starts to fade, and is gone: the
+ * work grows with them, and far out the bumps are too fine to see anyway.
+ */
+const FADE_TEXELS = 100_000;
+const MAX_TEXELS = 150_000;
+/** Cap on moving lights a frame, by shadow ray quality. */
+const LIGHT_BUDGET: Record<LightQuality, number> = { high: 96, medium: 56, low: 24 };
+
+/** Falloff over the slant to the light, by squared distance (as a share of the reach squared). */
+const LUT_SIZE = 1024;
+const FALL_LUT = new Float32Array(LUT_SIZE + 1);
+for (let i = 0; i <= LUT_SIZE; i++) {
+  const d = Math.sqrt(i / LUT_SIZE);
+  FALL_LUT[i] = Math.pow(Math.max(0, 1 - d), 1.1) / Math.sqrt(d * d + LIGHT_HEIGHT * LIGHT_HEIGHT);
+}
+
+/** Whether a room light's level never changes while it stands (so its relief can be cached). */
+const steadyKind = (kind: number): boolean => kind === LIGHT_KIND.bright || kind === LIGHT_KIND.dim;
+
+/** Smooth, seamless value noise over a `period` tile with `cells` lattice cells a side. */
+function tiledNoise(x: number, y: number, period: number, cells: number, seed: number): number {
+  const step = period / cells;
+  const fx = x / step, fy = y / step;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy);
+  const tx = fx - x0, ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+  const w = (v: number): number => ((v % cells) + cells) % cells;
+  const a = hash2(w(x0), w(y0), seed), b = hash2(w(x0 + 1), w(y0), seed);
+  const c = hash2(w(x0), w(y0 + 1), seed), d = hash2(w(x0 + 1), w(y0 + 1), seed);
+  return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+/** The floor's height tile: `period`² values, roughly 0..1, seamless at its edges. */
+export function reliefHeight(period = RELIEF_PERIOD): Float32Array {
+  const h = new Float32Array(period * period);
+  const at = (x: number, y: number): number => (((y % period) + period) % period) * period + (((x % period) + period) % period);
+  for (let y = 0; y < period; y++) {
+    for (let x = 0; x < period; x++) {
+      h[y * period + x] =
+        0.3 * tiledNoise(x, y, period, 8, 11) +
+        0.34 * tiledNoise(x, y, period, 32, 12) +
+        0.08 * hash2(x, y, 13);
+    }
+  }
+  // Pits: small round dents, deepest in the middle.
+  for (let i = 0; i < 70; i++) {
+    const px = hash2(i, 0, 21) * period, py = hash2(i, 1, 21) * period;
+    const r = 0.9 + hash2(i, 2, 21) * 1.6, depth = 0.25 + hash2(i, 3, 21) * 0.35;
+    const reach = Math.ceil(r);
+    for (let dy = -reach; dy <= reach; dy++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const x = Math.floor(px) + dx, y = Math.floor(py) + dy;
+        const d = Math.hypot(x + 0.5 - px, y + 0.5 - py) / r;
+        if (d < 1) h[at(x, y)] -= depth * (1 - d * d);
+      }
+    }
+  }
+  // Hairline scratches: wandering one-texel grooves.
+  for (let i = 0; i < 9; i++) {
+    let x = hash2(i, 0, 31) * period, y = hash2(i, 1, 31) * period;
+    let angle = hash2(i, 2, 31) * Math.PI * 2;
+    const length = 14 + Math.floor(hash2(i, 3, 31) * 36);
+    for (let s = 0; s < length; s++) {
+      h[at(Math.floor(x), Math.floor(y))] -= 0.22;
+      angle += (hash2(i, s, 32) - 0.5) * 0.5;
+      x += Math.cos(angle);
+      y += Math.sin(angle);
+    }
+  }
+  return h;
+}
+
+/** The height tile's seamless Sobel slope, scaled so the steepest few percent reach 1. */
+export function reliefSlopes(height: Float32Array, period = RELIEF_PERIOD): { gx: Float32Array; gy: Float32Array } {
+  const n = period * period;
+  const gx = new Float32Array(n), gy = new Float32Array(n);
+  const h = (x: number, y: number): number => height[((y + period) % period) * period + ((x + period) % period)];
+  const sizes = new Float32Array(n);
+  for (let y = 0; y < period; y++) {
+    for (let x = 0; x < period; x++) {
+      const a = h(x - 1, y - 1), b = h(x, y - 1), c = h(x + 1, y - 1);
+      const d = h(x - 1, y), f = h(x + 1, y);
+      const g = h(x - 1, y + 1), k = h(x, y + 1), m = h(x + 1, y + 1);
+      const i = y * period + x;
+      gx[i] = (c + 2 * f + m - a - 2 * d - g) / 8;
+      gy[i] = (g + 2 * k + m - a - 2 * b - c) / 8;
+      sizes[i] = Math.max(Math.abs(gx[i]), Math.abs(gy[i]));
+    }
+  }
+  sizes.sort();
+  const gain = 1 / Math.max(1e-4, sizes[Math.floor(n * 0.94)]);
+  for (let i = 0; i < n; i++) {
+    gx[i] = Math.max(-1.5, Math.min(1.5, gx[i] * gain));
+    gy[i] = Math.max(-1.5, Math.min(1.5, gy[i] * gain));
+  }
+  return { gx, gy };
+}
+
+/**
+ * Add one light to a relief field: `field` is `fw` × `fh` floor texels whose
+ * top-left texel is world texel (`fx0`, `fy0`); the light is at world texel
+ * (`lx`, `ly`) with reach `r` texels and strength `k`. Each texel gains its
+ * falloff times how far its slope turns toward the light: positive where it
+ * faces the light, negative where it faces away.
+ */
+export function addReliefLight(
+  field: Float32Array, fw: number, fh: number, fx0: number, fy0: number,
+  lx: number, ly: number, r: number, k: number,
+  gx: Float32Array, gy: Float32Array,
+): void {
+  const x0 = Math.max(0, Math.floor(lx - r - fx0)), x1 = Math.min(fw, Math.ceil(lx + r - fx0));
+  const y0 = Math.max(0, Math.floor(ly - r - fy0)), y1 = Math.min(fh, Math.ceil(ly + r - fy0));
+  const inv = 1 / r, wrap = RELIEF_PERIOD - 1;
+  for (let y = y0; y < y1; y++) {
+    const ty = y + fy0;
+    const dy = (ly - ty - 0.5) * inv;
+    const dy2 = dy * dy;
+    if (dy2 >= 1) continue;
+    const row = (ty & wrap) * RELIEF_PERIOD;
+    const out = y * fw;
+    for (let x = x0; x < x1; x++) {
+      const tx = x + fx0;
+      const dx = (lx - tx - 0.5) * inv;
+      const d2 = dx * dx + dy2;
+      if (d2 >= 1) continue;
+      const s = row + (tx & wrap);
+      // Height rising toward the light means the surface faces away from it.
+      field[out + x] -= k * FALL_LUT[(d2 * LUT_SIZE) | 0] * (gx[s] * dx + gy[s] * dy);
+    }
+  }
+}
+
+/** A light on the relief, in world units; `k` is its strength (0..1). */
+interface ReliefLight { x: number; y: number; r: number; k: number }
+
+export class FloorRelief {
+  private slopes: { gx: Float32Array; gy: Float32Array } | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private image: ImageData | null = null;
+  private field = new Float32Array(0);
+  private lights: ReliefLight[] = Array.from({ length: LIGHT_BUDGET.high }, () => ({ x: 0, y: 0, r: 0, k: 0 }));
+  /** The steady ceiling panels' relief over a padded box round the view, in floor texels. */
+  private fixed: { field: Float32Array; x0: number; y0: number; x1: number; y1: number; key: number; fixtures: unknown } | null = null;
+  /** Whether a lit steady panel reaches the view this frame. */
+  private fixedLit = false;
+
+  /** Collect the moving lights that reach the view; returns how many. */
+  private gather(game: Game, cam: CameraSystem, vx0: number, vy0: number, vx1: number, vy1: number, now: number): number {
+    let n = 0;
+    const cap = LIGHT_BUDGET[game.lighting.quality] ?? LIGHT_BUDGET.high;
+    const add = (x: number, y: number, r: number, k: number): void => {
+      if (n >= cap || k <= 0.02 || r <= 0) return;
+      if (x + r < vx0 || y + r < vy0 || x - r > vx1 || y - r > vy1) return;
+      const l = this.lights[n++];
+      l.x = x; l.y = y; l.r = r; l.k = Math.min(1, k);
+    };
+    // Muzzle flashes first: they are the brightest and the shortest-lived.
+    const flashMult = game.muzzleFlashMultiplier;
+    if (flashMult > 0) {
+      for (const fl of game.flashes) {
+        add(fl.x, fl.y, fl.radius, Math.pow(Math.max(0, fl.life / fl.maxLife), 0.65) * flashMult);
+      }
+    }
+    const lighting = game.lighting;
+    for (let i = 0; i < lighting.softCount; i++) {
+      const l = lighting.softLights[i];
+      // A soldier's own glow stays gentle so gunfire stands out against it.
+      add(l.x, l.y, l.radius, l.strength * (l.warm ? 1 : 0.55));
+    }
+    // Flickering tubes and Blight glows change every frame; steady panels are cached.
+    for (const i of visibleRoomLightIndices(game.world, cam)) {
+      const f = lighting.fixtures[i];
+      if (!f || steadyKind(f.light.kind)) continue;
+      add(f.x, f.y, f.radius, game.terrain.lightLevel(f.light, now) * PANEL_K);
+    }
+    return n;
+  }
+
+  /**
+   * Make sure the steady panels' relief covers texels (tx0, ty0)..(tx1, ty1),
+   * and note whether any of them lights that view.
+   */
+  private syncFixed(game: Game, now: number, tx0: number, ty0: number, tx1: number, ty1: number, unit: number): void {
+    const { gx, gy } = this.slopes!;
+    const fixtures = game.lighting.fixtures;
+    const f = this.fixed;
+    const inside = f !== null && f.fixtures === fixtures && tx0 >= f.x0 && ty0 >= f.y0 && tx1 <= f.x1 && ty1 <= f.y1;
+    let x0: number, y0: number, x1: number, y1: number;
+    if (inside) ({ x0, y0, x1, y1 } = f!);
+    else {
+      const mx = Math.ceil((tx1 - tx0) * FIXED_MARGIN), my = Math.ceil((ty1 - ty0) * FIXED_MARGIN);
+      x0 = Math.max(0, tx0 - mx); y0 = Math.max(0, ty0 - my);
+      x1 = Math.min(game.world.width * TEX, tx1 + mx); y1 = Math.min(game.world.height * TEX, ty1 + my);
+    }
+    // Which steady panels light the box: they go out when shot or overgrown.
+    let key = 0;
+    const lit: number[] = [];
+    this.fixedLit = false;
+    for (let i = 0; i < fixtures.length; i++) {
+      const fx = fixtures[i];
+      if (!fx || !steadyKind(fx.light.kind)) continue;
+      const R = fx.radius / unit, cx = fx.x / unit, cy = fx.y / unit;
+      if (cx + R < x0 || cy + R < y0 || cx - R > x1 || cy - R > y1) continue;
+      if (game.terrain.lightLevel(fx.light, now) <= 0.02) continue;
+      lit.push(i);
+      key = (Math.imul(key, 31) + i + 1) | 0;
+      if (cx + R >= tx0 && cy + R >= ty0 && cx - R <= tx1 && cy - R <= ty1) this.fixedLit = true;
+    }
+    if (inside && key === f!.key) return;
+    const w = x1 - x0, h = y1 - y0;
+    const field = f && f.field.length >= w * h ? f.field : new Float32Array(w * h);
+    field.fill(0, 0, w * h);
+    for (const i of lit) {
+      const fx = fixtures[i]!;
+      addReliefLight(field, w, h, x0, y0, fx.x / unit, fx.y / unit, fx.radius / unit,
+        Math.min(1, game.terrain.lightLevel(fx.light, now) * PANEL_K), gx, gy);
+    }
+    this.fixed = { field, x0, y0, x1, y1, key, fixtures };
+  }
+
+  /**
+   * Light the floor's relief. Call with `ctx` in CSS pixels (the renderer's
+   * dpr transform), after the floor and before the terrain. `slab` is the
+   * spawn room's bare slab (cells, end-exclusive), drawn apart from the floors.
+   */
+  draw(ctx: CanvasRenderingContext2D, game: Game, dpr: number, slab?: { x0: number; y0: number; x1: number; y1: number }): void {
+    if (typeof document === "undefined") return;
+    this.slopes ??= reliefSlopes(reliefHeight());
+    const { gx, gy } = this.slopes;
+    const cam = game.camera;
+    const world = game.world;
+    const unit = world.cellSize / TEX; // world units per floor texel
+    // When zoomed far out a texel is under a device pixel: the relief can't show.
+    if (unit * cam.zoom * dpr < 1) return;
+    const vx0 = cam.screenToWorldX(0), vy0 = cam.screenToWorldY(0);
+    const vx1 = cam.screenToWorldX(cam.viewW), vy1 = cam.screenToWorldY(cam.viewH);
+    const vt0 = Math.max(0, Math.floor(vx0 / unit)), vu0 = Math.max(0, Math.floor(vy0 / unit));
+    const vt1 = Math.min(world.width * TEX, Math.ceil(vx1 / unit)), vu1 = Math.min(world.height * TEX, Math.ceil(vy1 / unit));
+    if (vt1 <= vt0 || vu1 <= vu0) return;
+    const viewTexels = (vx1 - vx0) * (vy1 - vy0) / (unit * unit);
+    if (viewTexels >= MAX_TEXELS) return;
+    const fade = Math.min(1, (MAX_TEXELS - viewTexels) / (MAX_TEXELS - FADE_TEXELS));
+    const now = performance.now() / 1000;
+    const n = this.gather(game, cam, vx0, vy0, vx1, vy1, now);
+    this.syncFixed(game, now, vt0, vu0, vt1, vu1, unit);
+    if (n === 0 && !this.fixedLit) return;
+
+    // The lit part of the view, in floor texels (the whole view under a panel).
+    let tx0 = vt0, ty0 = vu0, tx1 = vt1, ty1 = vu1;
+    if (!this.fixedLit) {
+      let lx0 = Infinity, ly0 = Infinity, lx1 = -Infinity, ly1 = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const l = this.lights[i];
+        lx0 = Math.min(lx0, l.x - l.r); ly0 = Math.min(ly0, l.y - l.r);
+        lx1 = Math.max(lx1, l.x + l.r); ly1 = Math.max(ly1, l.y + l.r);
+      }
+      tx0 = Math.max(vt0, Math.floor(lx0 / unit)); ty0 = Math.max(vu0, Math.floor(ly0 / unit));
+      tx1 = Math.min(vt1, Math.ceil(lx1 / unit)); ty1 = Math.min(vu1, Math.ceil(ly1 / unit));
+    }
+    const w = tx1 - tx0, h = ty1 - ty0;
+    if (w <= 0 || h <= 0) return;
+
+    // The field: the cached panels, then this frame's moving lights.
+    if (this.field.length < w * h) this.field = new Float32Array(Math.ceil(w * h * 1.25));
+    const field = this.field;
+    const fixed = this.fixedLit ? this.fixed! : null;
+    if (fixed) {
+      const fw = fixed.x1 - fixed.x0;
+      for (let y = 0; y < h; y++) {
+        const src = (y + ty0 - fixed.y0) * fw + (tx0 - fixed.x0);
+        field.set(fixed.field.subarray(src, src + w), y * w);
+      }
+    } else field.fill(0, 0, w * h);
+    for (let i = 0; i < n; i++) {
+      const l = this.lights[i];
+      addReliefLight(field, w, h, tx0, ty0, l.x / unit, l.y / unit, l.r / unit, l.k, gx, gy);
+    }
+
+    // To pixels, on the floor only (its texture is clear where there is no
+    // decor) and the spawn slab: lit faces lean toward the highlight, faces
+    // turned away toward black.
+    if (!this.image || this.image.width < w || this.image.height < h) {
+      this.image = new ImageData(Math.max(w, this.image?.width ?? 0), Math.max(h, this.image?.height ?? 0));
+      this.canvas ??= document.createElement("canvas");
+      this.canvas.width = this.image.width;
+      this.canvas.height = this.image.height;
+    }
+    const img = this.image, data = img.data, iw = img.width;
+    const decor = world.decor, W = world.width;
+    const litA = LIT * 255 * fade, shadeA = SHADE * 255 * fade;
+    for (let y = 0; y < h; y++) {
+      const ty = y + ty0, cy = (ty / TEX) | 0;
+      const slabRow = slab !== undefined && cy >= slab.y0 && cy < slab.y1;
+      let p = y * iw * 4;
+      const f = y * w;
+      for (let x = 0; x < w; x++, p += 4) {
+        const cx = ((x + tx0) / TEX) | 0;
+        const v = field[f + x];
+        if ((v < 0.01 && v > -0.01) || (decor[cy * W + cx] === 0 && !(slabRow && cx >= slab!.x0 && cx < slab!.x1))) {
+          data[p + 3] = 0;
+          continue;
+        }
+        if (v > 0) {
+          data[p] = LIT_RGB[0]; data[p + 1] = LIT_RGB[1]; data[p + 2] = LIT_RGB[2];
+          data[p + 3] = v * litA; // clamped by the typed array
+        } else {
+          data[p] = data[p + 1] = data[p + 2] = 0;
+          data[p + 3] = -v * shadeA;
+        }
+      }
+    }
+    const canvas = this.canvas!;
+    canvas.getContext("2d")!.putImageData(img, 0, 0, 0, 0, w, h);
+
+    const sx0 = Math.round(cam.worldToScreenX(tx0 * unit)), sy0 = Math.round(cam.worldToScreenY(ty0 * unit));
+    const sx1 = Math.round(cam.worldToScreenX(tx1 * unit)), sy1 = Math.round(cam.worldToScreenY(ty1 * unit));
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.drawImage(canvas, 0, 0, w, h, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    ctx.restore();
+  }
+}

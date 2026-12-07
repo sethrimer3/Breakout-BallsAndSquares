@@ -274,6 +274,7 @@ export class SettingsModal {
       const fiery = set.fieryMuzzleFlash;
       const softSh = set.softShadows;
       const bloom = set.bloom;
+      const relief = set.floorRelief;
       body.innerHTML = `
         <div class="set-row"><div class="set-info"><div class="set-label">PRISM PATTERNS</div><div class="set-desc">Distinct beam dash lengths supplement color and thickness.</div></div>
           <button class="btn" data-set="prism-patterns">${set.prismPatterns ? "ON" : "OFF"}</button></div>
@@ -295,6 +296,16 @@ export class SettingsModal {
           <button class="btn set-toggle set-check ${softSh ? "btn-primary is-checked" : ""}" data-set="softshadows"
             role="checkbox" aria-checked="${softSh}">
             <span class="px-check" aria-hidden="true"></span>${softSh ? "ON" : "OFF"}
+          </button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
+            <div class="set-label">FLOOR RELIEF</div>
+            <div class="set-desc">Bumpy floors that catch light from soldiers, panels, fires, and gunfire</div>
+          </div>
+          <button class="btn set-toggle set-check ${relief ? "btn-primary is-checked" : ""}" data-set="relief"
+            role="checkbox" aria-checked="${relief}">
+            <span class="px-check" aria-hidden="true"></span>${relief ? "ON" : "OFF"}
           </button>
         </div>
         <div class="set-row">
@@ -335,6 +346,12 @@ export class SettingsModal {
 
       body.querySelector('[data-set="softshadows"]')!.addEventListener("click", () => {
         set.softShadows = !set.softShadows;
+        this.game.save.save();
+        this.render();
+      });
+
+      body.querySelector('[data-set="relief"]')!.addEventListener("click", () => {
+        set.floorRelief = !set.floorRelief;
         this.game.save.save();
         this.render();
       });

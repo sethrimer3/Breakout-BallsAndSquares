@@ -408,6 +408,11 @@ export class TerrainRenderer {
   }
 
   /** Draw the lab floors. Call before `draw`, in the albedo pass. */
+  /** The floors' texture, `TEX` texels per cell; transparent where there is no floor. */
+  get floorTexture(): HTMLCanvasElement {
+    return this.floorCanvas;
+  }
+
   drawFloor(ctx: CanvasRenderingContext2D, cam: CameraSystem): void {
     this.flushFloor(this.visibleChunkBounds(cam));
     ctx.imageSmoothingEnabled = false;

@@ -567,6 +567,11 @@ export class Game {
     return this.save.data.settings.softShadows;
   }
 
+  /** Bump-mapped floors that catch nearby lights (visual setting). */
+  get floorRelief(): boolean {
+    return this.save.data.settings.floorRelief;
+  }
+
   /** Subtle low-res bloom around glowing lights and panels (visual setting). */
   get bloom(): boolean {
     return this.save.data.settings.bloom;

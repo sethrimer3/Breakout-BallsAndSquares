@@ -27,6 +27,7 @@ import { FireRenderer } from "./FireRenderer";
 import { CreatureRenderer } from "./CreatureRenderer";
 import { FogRenderer } from "./FogRenderer";
 import { LightRenderer } from "./LightRenderer";
+import { FloorRelief } from "./FloorRelief";
 import { createSprites, radialSprite, soldierShapeSprite, type Sprites } from "./sprites";
 import { soldierShapeIndex } from "../entities/soldierShapes";
 import { CRACK_PATTERNS, subPixelColor, subPixelTexelShade, TIER_PAINT } from "./materials";
@@ -79,6 +80,7 @@ export class Renderer {
   private creatureRenderer = new CreatureRenderer();
   private wardenRenderer = new WardenRenderer();
   private lightRenderer: LightRenderer;
+  private floorRelief = new FloorRelief();
   private fieryFlash: FieryFlashRenderer;
   private bloomRenderer: BloomRenderer;
   private damageNumberRenderer = new DamageNumberRenderer();
@@ -199,18 +201,23 @@ export class Renderer {
     ctx.fillStyle = atmosphere ? `rgb(${atmosphere.background.join(",")})` : COLORS.background;
     ctx.fillRect(0, 0, w, h);
     // The spawn room's bare concrete slab.
+    const tube = game.labSave.spawn === game.labDef.start ? game.world.startingTube : null;
+    const slab = {
+      x0: tube?.x0 ?? game.world.roomX0,
+      y0: tube?.y0 ?? game.world.roomY0,
+      x1: tube ? tube.x1 + 1 : game.world.roomX0 + game.world.roomSize,
+      y1: tube ? tube.y1 + 1 : game.world.roomY0 + game.world.roomSize,
+    };
     {
       const cs = game.world.cellSize;
-      const tube = game.labSave.spawn === game.labDef.start ? game.world.startingTube : null;
-      const sx = cam.worldToScreenX((tube?.x0 ?? game.world.roomX0) * cs);
-      const sy = cam.worldToScreenY((tube?.y0 ?? game.world.roomY0) * cs);
-      const sw = (tube ? tube.x1 - tube.x0 + 1 : game.world.roomSize) * cs * cam.zoom;
-      const sh = (tube ? tube.y1 - tube.y0 + 1 : game.world.roomSize) * cs * cam.zoom;
       ctx.fillStyle = COLORS.spawnFloor;
-      ctx.fillRect(sx, sy, sw, sh);
+      ctx.fillRect(cam.worldToScreenX(slab.x0 * cs), cam.worldToScreenY(slab.y0 * cs),
+        (slab.x1 - slab.x0) * cs * cam.zoom, (slab.y1 - slab.y0) * cs * cam.zoom);
     }
 
     game.terrain.drawFloor(ctx, cam);
+    // Bumps in the floor catch nearby lights (before the lightmap tints and shadows them).
+    if (game.floorRelief) this.floorRelief.draw(ctx, game, this.dpr, slab);
     game.terrain.draw(ctx, cam, game.showChunkBorders);
     { const start = performance.now(); this.drawSubPixels(); if (metrics) metrics.subPixelDrawMs = performance.now() - start; }
     this.drawDoors();
