@@ -46,7 +46,7 @@ export const INFILTRATE = {
   /** Area one (tier 1) runs this many cells from the very start... */
   firstAreaCells: 1000,
   /** ...then every later tier lasts this many cells. */
-  tierLength: 170,
+  tierLength: 1000,
   maxTier: 11,
   /** Dark matte lab lighting for the streamed corridor. */
   ambientRgb: [64, 59, 61] as const,

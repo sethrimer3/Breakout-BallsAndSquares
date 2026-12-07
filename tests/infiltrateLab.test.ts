@@ -135,10 +135,11 @@ describe("streamed Infiltrate lab", () => {
   });
 
   it.each([["x", 28], ["y", 44]] as const)("seals tier 2 and tier 3 keycard vaults behind full-width access bulkheads (%s, width %s)", (axis, band) => {
-    const { w, inf } = strip(axis, band, [], 900);
-    while (inf.ensureAhead(490)) { /* stream past both checkpoints */ }
     expect(INFILTRATE_CHECKPOINTS.map((cp) => cp.tier)).toEqual([2, 3]);
     for (const cp of INFILTRATE_CHECKPOINTS) {
+      // Checkpoints sit an area apart: land just before each one.
+      const { w, inf } = strip(axis, band, [], cp.section * INFILTRATE_SECTION_CELLS - 60);
+      while (inf.ensureAhead(300)) { /* stream past the checkpoint */ }
       const start = cp.section * INFILTRATE_SECTION_CELLS + CHECKPOINT_DOOR.x0;
       const door = w.doors.find((d) => d.access && d.tier === cp.tier)!;
       expect(door).toBeDefined();
@@ -161,6 +162,8 @@ describe("streamed Infiltrate lab", () => {
       expect(SPECIAL_UNLOCKS[cp.id]).toBe(`keycard_t${cp.tier}`);
     }
     // Tier 2 bulkhead cells are tier 2 doors: 75 HP each, not terrain tier.
+    const { w, inf } = strip(axis, band, [], 900);
+    while (inf.ensureAhead(300)) { /* stream to the tier 2 checkpoint */ }
     const t2 = w.doors.find((d) => d.access && d.tier === 2)!;
     const i = t2.cells[0], x = i % w.width;
     expect(w.health[i]).toBe(w.maxHealthAt(x, (i - x) / w.width));
