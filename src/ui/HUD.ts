@@ -15,11 +15,10 @@ function fmtTime(t: number): string {
 }
 
 /**
- * Pixel-art DOM HUD:
- * - Top stat bar (Time, Pixels, Gold, Crystals, Green Crystals & Essence [when unlocked], Bank, Depth, Soldiers)
- * - Bottom-left compact soldier stats
- * - Dramatic bottom-middle Growth Rate meter
- * - Bottom-right `?` button that toggles all help/controls text
+ * Pixel-art DOM HUD. Every readout lives in one top-left "helmet display"
+ * panel: area and run clock in its header, loot and squad counters, the
+ * squad's stat line (tap the header to fold it away) and the Blight meter.
+ * Help and controls text lives in Settings > Help.
  */
 export class HUD {
   readonly root: HTMLDivElement;
@@ -36,9 +35,9 @@ export class HUD {
   private wasOverdrive = false;
   private growthRateEl: HTMLSpanElement;
   private growthStageEl: HTMLSpanElement;
-  private helpBtn: HTMLButtonElement;
-  private helpPopoverEl: HTMLDivElement;
-  private helpStatusEl: HTMLDivElement;
+  private panelEl: HTMLDivElement;
+  private panelHead: HTMLButtonElement;
+  private panelExpanded: boolean;
   private touchBar: HTMLDivElement;
   private followBtn: HTMLButtonElement;
   private tacticalBar: HTMLDivElement;
@@ -47,7 +46,6 @@ export class HUD {
   private triangleBtn: HTMLButtonElement;
   private abilityBar: HTMLDivElement;
   private abilityBtns = new Map<number, { btn: HTMLButtonElement; fgPath: SVGPathElement | null; valEl: HTMLElement | null }>();
-  private helpOpen = false;
   private lastUpdate = 0;
   private lastStatsHtml = "";
   private lastGrowthClass = "";
@@ -60,8 +58,21 @@ export class HUD {
     this.deploymentGuide = document.createElement("div");
     this.deploymentGuide.className = "deployment-guide hidden";
     this.deploymentGuide.innerHTML = `<div class="deployment-guide-title">DEPLOYMENT ZONES</div><div class="deployment-legend">${deploymentLegend(false)}</div><div class="deployment-guide-note">Choose clear ground in an open zone.</div>`;
+    this.panelEl = document.createElement("div");
+    this.panelEl.className = "hud-panel";
+    this.panelHead = document.createElement("button");
+    this.panelHead.className = "hp-head";
+    this.panelHead.title = "Show / hide squad stats";
+    this.panelHead.innerHTML = `<span class="hp-sig" aria-hidden="true"></span>`;
+    const headFields = document.createElement("span");
+    headFields.className = "hp-head-fields";
+    const caret = document.createElement("span");
+    caret.className = "hp-caret";
+    caret.setAttribute("aria-hidden", "true");
+    this.panelHead.append(headFields, caret);
     const bar = document.createElement("div");
-    bar.className = "hud-bar";
+    bar.className = "hp-res";
+    const headKeys = new Set(["area", "time", "speedrun"]);
     const items: [string, string, SpriteName, string][] = [
       ["area", "AREA", "mapGrid", UI_COLORS.neutral],
       ["time", "TIME", "clock", UI_COLORS.neutral],
@@ -89,7 +100,13 @@ export class HUD {
       v.className = "hud-value";
       if (key === "exotic") box.title = "Exotic Matter";
       box.append(l, v);
-      bar.append(box);
+      if (headKeys.has(key)) {
+        // Header readouts are bare values; the icon carries the meaning.
+        box.className = `hp-hv hud-${key}`;
+        l.innerHTML = sprite(icon, { color, scale: 1 });
+        box.title = key === "area" ? "World · Zone tier" : label;
+        headFields.append(box);
+      } else bar.append(box);
       this.fields[key] = v;
       this.boxes[key] = box;
     }
@@ -175,7 +192,7 @@ export class HUD {
     this.growthMeterEl.className = "growth-meter stage-dormant";
     this.growthMeterEl.innerHTML = `
       <div class="gm-header">
-        <span class="gm-title">${sprite("warn", { color: UI_COLORS.warn, scale: 1 })} REPLICATION SURGE</span>
+        <span class="gm-title">${sprite("warn", { color: UI_COLORS.warn, scale: 1 })}<span class="gm-word"> BLIGHT</span></span>
         <span class="gm-stage">DORMANT</span>
         <span class="gm-rate">0.0 /s</span>
       </div>
@@ -189,76 +206,41 @@ export class HUD {
     this.growthRateEl = this.growthMeterEl.querySelector(".gm-rate") as HTMLSpanElement;
     this.growthStageEl = this.growthMeterEl.querySelector(".gm-stage") as HTMLSpanElement;
 
-    // Bottom-right '?' button + collapsible help popover containing all help text.
-    this.helpBtn = document.createElement("button");
-    this.helpBtn.className = "hud-help-btn";
-    this.helpBtn.title = "Help & Controls";
-    this.helpBtn.innerHTML = sprite("help", { color: UI_COLORS.gold });
-    this.helpBtn.addEventListener("click", () => {
-      this.helpOpen = !this.helpOpen;
-      this.helpPopoverEl.classList.toggle("hidden", !this.helpOpen);
-      this.helpBtn.classList.toggle("active", this.helpOpen);
-      this.update(this.game, performance.now(), true);
+    this.panelExpanded = window.innerWidth > 700 && window.innerHeight > 500;
+    this.panelEl.classList.toggle("collapsed", !this.panelExpanded);
+    this.panelHead.setAttribute("aria-expanded", String(this.panelExpanded));
+    this.panelHead.addEventListener("click", () => {
+      this.panelExpanded = !this.panelExpanded;
+      this.panelEl.classList.toggle("collapsed", !this.panelExpanded);
+      this.panelHead.setAttribute("aria-expanded", String(this.panelExpanded));
+      this.panelHead.blur();
     });
-
-    this.helpPopoverEl = document.createElement("div");
-    this.helpPopoverEl.className = "hud-help-popover hidden";
-    this.helpPopoverEl.innerHTML = `
-      <div class="help-title">HOW TO PLAY &amp; CONTROLS</div>
-      <div class="help-status"></div>
-      <div class="help-list">
-        <div class="help-mouse"><b>WASD / ARROWS</b> Move commander (when Auto Move is OFF)</div>
-        <div class="help-mouse"><b>MOUSE + CLICK</b> Aim &amp; shoot (or enable "Always shoot" in Settings)</div>
-        <div class="help-mouse"><b>CLICK</b> Place soldier (in reserve)</div>
-        <div class="help-mouse"><b>PRESS &amp; DRAG</b> Pull back to aim arrow; release to launch</div>
-        <div class="help-mouse"><b>RIGHT DRAG / WHEEL</b> Pan camera around &amp; zoom in/out</div>
-        <div class="help-mouse"><b>G / TAP ABILITY</b> Activate ready secondary ability (Sticky Grenade)</div>
-        <div class="help-mouse"><b>ESC</b> Pause menu</div>
-        <div class="help-touch"><b>DUAL STICKS</b> Left stick to move, right stick to aim &amp; fire (Auto Move OFF)</div>
-        <div class="help-touch"><b>TAP ABILITY BUTTON</b> Activate ready secondary ability (bottom of screen)</div>
-        <div class="help-touch"><b>TAP</b> Place soldier (in reserve)</div>
-        <div class="help-touch"><b>DRAG &amp; RELEASE</b> Pull back to aim arrow; release to launch</div>
-        <div class="help-touch"><b>TWO-FINGER PINCH/DRAG</b> Pan camera around &amp; zoom in/out</div>
-        <div class="help-touch"><b>${sprite("follow", { color: UI_COLORS.soldier, scale: 1 })} BUTTON</b> Follow soldier #1, tap again to cycle in order</div>
-        <div class="help-touch"><b>${sprite("pause", { color: UI_COLORS.white, scale: 1 })} BUTTON</b> Pause, restart, upgrades &amp; settings</div>
-        <div><b>CURRENCIES</b> Each world's terrain drops its own currency: the Lab gold ${sprite("gold", { color: UI_COLORS.gold, scale: 1 })}, the Blighted Wards orange crystals ${sprite("crystal", { color: UI_COLORS.crystal, scale: 1 })}, the forest green crystals ${sprite("crystal", { color: UI_COLORS.greenCrystal, scale: 1 })}, the city and the ship Blight Essence ${essenceIcon(1)}. Deeper tiers drop bigger stacks. Blight Cores leave essence everywhere and forest groves give biomass ◆; enemy essence rewards are fixed. Soldiers must touch pickups to collect!</div>
-        <div class="help-keys"><b>1 / 2</b> Toggle Line / Triangle formation</div>
-        <div class="help-keys"><b>F / TAB</b> Follow / Cycle soldiers in order (#1, #2, ...)</div>
-        <div class="help-keys"><b>U</b> Open Upgrade Matrix</div>
-        <div class="help-keys"><b>SPACE / ESC</b> Pause / Menu (&amp; Settings ${sprite("gear", { color: UI_COLORS.soldier, scale: 1 })})</div>
-        <div class="help-keys"><b>R</b> Quick restart run</div>
-      </div>
-    `;
-    this.helpStatusEl = this.helpPopoverEl.querySelector(".help-status") as HTMLDivElement;
-
+    this.panelEl.append(this.panelHead, bar, this.statsEl, this.growthMeterEl);
     this.abilityBar = document.createElement("div");
     this.abilityBar.className = "hud-abilities hidden";
 
     const topStack = document.createElement("div");
     topStack.className = "hud-top-stack";
-    topStack.append(bar, this.deploymentGuide);
+    topStack.append(this.panelEl, this.deploymentGuide);
     this.root.append(
       topStack,
       this.tacticalBar,
       this.launchBtn,
       this.touchBar,
       this.abilityBar,
-      this.statsEl,
-      this.growthMeterEl,
-      this.helpPopoverEl,
-      this.helpBtn,
     );
     parent.append(this.root);
-    const obstacles=[bar,this.tacticalBar,this.launchBtn,this.touchBar,this.abilityBar,this.statsEl,this.growthMeterEl,this.helpBtn,this.helpPopoverEl,this.deploymentGuide];
+    const obstacles=[this.panelEl,this.tacticalBar,this.launchBtn,this.touchBar,this.abilityBar,this.deploymentGuide];
     const refresh=()=>{
       const visible: IndicatorRect[]=[];
       for(const element of obstacles){const r=element.getBoundingClientRect();if(r.width>0&&r.height>0)visible.push({x:r.left,y:r.top,width:r.width,height:r.height});}
-      const top=bar.getBoundingClientRect(),bottom=this.growthMeterEl.getBoundingClientRect(),abilities=this.abilityBar.getBoundingClientRect();
+      const abilities=this.abilityBar.getBoundingClientRect();
       const safe=parent.getBoundingClientRect();
       this.soldierIndicatorLayout.left=safe.left+20;
       this.soldierIndicatorLayout.right=safe.right-20;
-      this.soldierIndicatorLayout.top=Math.max(safe.top+20,top.height?top.bottom+20:20);
-      this.soldierIndicatorLayout.bottom=Math.min(safe.bottom-20,bottom.height?bottom.top-20:Infinity,abilities.height?abilities.top-20:Infinity);
+      // The panel sits in a corner, so it is an obstacle rather than a band across the screen.
+      this.soldierIndicatorLayout.top=safe.top+20;
+      this.soldierIndicatorLayout.bottom=Math.min(safe.bottom-20,abilities.height?abilities.top-20:Infinity);
       this.soldierIndicatorLayout.obstacles=visible;
     };
     if(typeof ResizeObserver!=="undefined"){
@@ -433,12 +415,12 @@ export class HUD {
     const grenadier = game.soldiers.find((x) => x.alive && x.secondary === "grenade");
     if (grenadier) {
       const rate = (grenadier.mods?.energyPerBlock ?? 0.1).toFixed(1);
-      statsHtml += `<div style="color: #ff9d3b"><b>NADE</b> ${grenadier.secondaryEnergy.toFixed(1)}/${st.grenadeBlocksRequired} (+${rate}/b)</div>`;
+      statsHtml += `<div class="hp-wide hp-nade"><b>NADE</b> ${grenadier.secondaryEnergy.toFixed(1)}/${st.grenadeBlocksRequired} (+${rate}/b)</div>`;
     }
     const turretier = game.soldiers.find((x) => x.alive && x.secondary === "turret");
     if (turretier) {
       const rate = (turretier.mods?.energyPerBlock ?? 0.1).toFixed(1);
-      statsHtml += `<div style="color: #38d6ff"><b>TURRET</b> ${turretier.secondaryEnergy.toFixed(1)}/${st.turretEnergyRequired} (+${rate}/b)</div>`;
+      statsHtml += `<div class="hp-wide hp-turret"><b>TURRET</b> ${turretier.secondaryEnergy.toFixed(1)}/${st.turretEnergyRequired} (+${rate}/b)</div>`;
     }
     if (statsHtml !== this.lastStatsHtml) {
       this.statsEl.innerHTML = statsHtml;
@@ -506,23 +488,6 @@ export class HUD {
           entry.valEl.textContent = isReady ? "READY" : `${Math.floor(soldier.secondaryEnergy)}/${req}`;
         }
       }
-    }
-
-    if (this.helpOpen) {
-      let status = "";
-      if (game.paused && !game.runOver) status = "PAUSED — Press Space or Esc to resume";
-      else if (game.infiltrate) status = "INFILTRATE — the squad marches and shoots on its own. Tap to focus fire.";
-      else if (!game.autoMove) {
-        const cmdr = game.getCommander();
-        status = cmdr
-          ? `MANUAL COMMANDER #${cmdr.slotIndex + 1} ACTIVE — WASD to move, aim & click to shoot`
-          : "MANUAL CONTROL — All soldiers defeated";
-      } else if (game.reserves > 0 && game.canDeploy)
-        status = `Click / tap to open the portal — all ${game.reserves} operators come through`;
-      else if (game.portal) status = "Portal open — operators coming through";
-      else if (game.reserves > 0) status = "Cannot deploy";
-      else status = "Soldiers autonomous";
-      this.helpStatusEl.textContent = status;
     }
   }
 }
