@@ -14,6 +14,7 @@ import { paintPortal } from "./portalNoise";
 import type { CameraSystem } from "../systems/CameraSystem";
 import { hash2 } from "../core/math";
 import { DECOR } from "../world/LabDetails";
+import { FLOOR_MAT, floorMaterialOf, floorWear, metalColor, mix as mixRgb, plateMissing, stoneColor } from "./floorMaterials";
 import { lateMaterial, materialColor, subPixelColor, subPixelTexelShade, TEX, TIER_PAINT, crackTexelAt, materialShade, type LateFeature } from "./materials";
 import { CHAR_CELLS, SECTOR_CELLS, type LabFrame } from "../world/labMap";
 import { roomLightPosition, LIGHT_KIND, MAT, SUB, type PixelWorld, type RoomLight } from "../world/PixelWorld";
@@ -41,6 +42,7 @@ function lateBlendedTier(frame: LabFrame, cx: number, cy: number): number {
   }
   return 9;
 }
+
 
 function lateCellFeature(frame: LabFrame, cx: number, cy: number): LateFeature {
   const col = Math.floor((cx - frame.x0) / CHAR_CELLS);
@@ -232,6 +234,8 @@ export class TerrainRenderer {
   /** `TEX` texels per world cell: the lab's floors, under the terrain. */
   private floorCanvas: HTMLCanvasElement;
   private floorRevision = 0;
+  /** Per cell: its floor material as last painted. */
+  private floorMat: Uint8Array = new Uint8Array(0);
   private readonly floorRegions: FloorRegions;
   private floorView = document.createElement("canvas");
   private floorViewKey = "";
@@ -319,15 +323,28 @@ export class TerrainRenderer {
   /** Paint every lab floor. */
   private buildFloor(): void {
     this.floorRegions.clear();
+    this.floorMat = new Uint8Array(this.world.width * this.world.height);
     this.paintFloor(0, 0, this.world.width - 1, this.world.height - 1);
   }
 
+  /** Bumped every time any floor is repainted. */
+  get floorVersion(): number {
+    return this.floorRevision;
+  }
+
+  /** Each cell's floor material (`FLOOR_MAT`), as last painted: none where nothing is. */
+  get floorMaterials(): Uint8Array {
+    return this.floorMat;
+  }
+
   /**
-   * Paint the lab floors in cells (x0..x1, y0..y1): matte tiles four cells
-   * across with thin dark grout, each tile a slightly different shade, fine
-   * grain, and a soft contact shadow where the floor meets a standing wall.
-   * Empty cells with no decor stay clear, so the cavity background shows
-   * through dug-out rock.
+   * Paint the floors in cells (x0..x1, y0..y1): the lab's steel deck plates
+   * (cleaner or more worn as the area around them is, see `floorWear`),
+   * coursed stone where the deck is torn up and wherever rock or a wall has
+   * been dug away, paint, stains and Blight over the deck, and a soft
+   * contact shadow where the floor meets a standing wall. Stone is painted
+   * only once its cell is open, so untouched rock costs nothing; solid
+   * cells' floors are repainted as they come down.
    */
   private paintFloor(x0: number, y0: number, x1: number, y1: number): void {
     this.floorRevision++;
@@ -337,6 +354,7 @@ export class TerrainRenderer {
     x1 = Math.min(w.width - 1, x1);
     y1 = Math.min(w.height - 1, y1);
     if (x1 < x0 || y1 < y0) return;
+    if (this.floorMat.length !== w.width * w.height) this.floorMat = new Uint8Array(w.width * w.height);
     const g = this.floorCanvas.getContext("2d")!;
     const iw = (x1 - x0 + 1) * TEX;
     const image = g.createImageData(iw, (y1 - y0 + 1) * TEX);
@@ -345,14 +363,42 @@ export class TerrainRenderer {
     const W = w.width;
     const frame = w.labLayout?.frame;
     const lateEnv = frame?.def.environment;
-    const floorRgb: [number, number, number] = [0, 0, 0];
+    const seed = w.labLayout?.seed ?? 0;
+    // Wear for every cell this paint reads: neighbours and their plates' centres too.
+    const wear = floorWear(w, x0 - 5, y0 - 5, x1 + 5, y1 + 5);
+    const wearAt = (x: number, y: number): number =>
+      wear.data[(Math.min(wear.y0 + wear.height - 1, y) - wear.y0) * wear.width + (Math.min(wear.x0 + wear.width - 1, x) - wear.x0)];
+    const c: [number, number, number] = [0, 0, 0];
     const solid = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < W && y < w.height && w.health[y * W + x] > 0;
+    const tube = w.startingTube;
+    const inStart = (x: number, y: number): boolean =>
+      (x >= w.roomX0 && x <= w.roomX1 && y >= w.roomY0 && y <= w.roomY1) ||
+      (tube !== null && x >= tube.x0 && x <= tube.x1 && y >= tube.y0 && y <= tube.y1);
+    // A cell's floor material: deck plates can be torn up, stone shows only once open.
+    const matAt = (x: number, y: number): number => {
+      if (x < 0 || y < 0 || x >= W || y >= w.height) return FLOOR_MAT.none;
+      const d = w.decor[y * W + x];
+      if (lateEnv) return d === 0 ? FLOOR_MAT.none : FLOOR_MAT.plain;
+      let m: number = floorMaterialOf(d);
+      if (d === 0 && inStart(x, y)) m = FLOOR_MAT.metal;
+      if (m === FLOOR_MAT.metal) {
+        const pcx = Math.min(W - 1, (x & ~3) + 2), pcy = Math.min(w.height - 1, (y & ~3) + 2);
+        if (plateMissing(x >> 2, y >> 2, wearAt(pcx, pcy), seed)) m = FLOOR_MAT.stone;
+      }
+      if (m === FLOOR_MAT.stone && w.health[y * W + x] > 0) return FLOOR_MAT.none;
+      return m;
+    };
+    const near = (dist: number): number => (dist === 0 ? 0.5 : dist === 1 ? 0.72 : 0.9);
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
-        const d = w.decor[cy * W + cx];
-        if (d === 0) continue;
-        const tiled = !lateEnv && (d === DECOR.cleanSeam || d === DECOR.floorLine);
-        const tileTone = 0.93 + hash2(cx >> 2, cy >> 2, 303) * 0.14;
+        const ci = cy * W + cx;
+        const d = w.decor[ci];
+        // Untouched rock: nothing to paint (the common case by far).
+        if (d === 0 && w.health[ci] > 0) { this.floorMat[ci] = FLOOR_MAT.none; continue; }
+        const mat = matAt(cx, cy);
+        this.floorMat[ci] = mat;
+        if (mat === FLOOR_MAT.none) continue;
+        const cellWear = d === 0 && mat === FLOOR_MAT.metal ? 0 : wearAt(cx, cy);
         const lateTier = lateEnv && frame ? lateBlendedTier(frame, cx, cy) : 0;
         // Walls standing next to this cell, for the contact shadow.
         const nU = solid(cx, cy - 1);
@@ -363,30 +409,47 @@ export class TerrainRenderer {
         const nUR = solid(cx + 1, cy - 1);
         const nDL = solid(cx - 1, cy + 1);
         const nDR = solid(cx + 1, cy + 1);
+        // Stone beside a deck plate lies in the plate's shadow.
+        const stone = mat === FLOOR_MAT.stone;
+        const lipU = stone && matAt(cx, cy - 1) === FLOOR_MAT.metal;
+        const lipD = stone && matAt(cx, cy + 1) === FLOOR_MAT.metal;
+        const lipL = stone && matAt(cx - 1, cy) === FLOOR_MAT.metal;
+        const lipR = stone && matAt(cx + 1, cy) === FLOOR_MAT.metal;
         for (let k = 0; k < TEX * TEX; k++) {
           const tx = k % TEX;
           const ty = (k - tx) / TEX;
           const gx = cx * TEX + tx;
           const gy = cy * TEX + ty;
-          let c: RGB = pal[d];
           let v = 1;
           if (lateEnv) {
-            c = lateMaterial(lateEnv, lateTier, gx, gy, "floor", floorRgb);
-          } else if (tiled) {
-            // One-texel grout along the top and left edge of each 4-cell tile.
-            const seam = (cx % 4 === 0 && tx === 0) || (cy % 4 === 0 && ty === 0);
-            if (!seam) {
-              c = pal[d === DECOR.cleanSeam ? DECOR.cleanFloor : DECOR.floor];
-              v = tileTone;
+            lateMaterial(lateEnv, lateTier, gx, gy, "floor", c);
+            v *= 0.94 + hash2(gx, gy, 77) * 0.12;
+          } else if (stone) {
+            stoneColor(gx, gy, c);
+            const lip = Math.min(lipU ? ty : 9, lipD ? TEX - 1 - ty : 9, lipL ? tx : 9, lipR ? TEX - 1 - tx : 9);
+            if (lip === 0) v *= 0.6;
+            else if (lip === 1) v *= 0.84;
+          } else if (mat === FLOOR_MAT.metal) {
+            metalColor(gx, gy, cellWear, seed, c);
+            if (d === DECOR.trim) v *= 1.06;
+            else if (d === DECOR.grime) mixRgb(c, pal[DECOR.grime], 0.3);
+            else if (d === DECOR.guideLine) {
+              if (hash2(gx, gy, 131) >= cellWear * 0.3) mixRgb(c, pal[d], 0.8);
+            } else if (d === DECOR.blightStain) {
+              if (hash2(gx, gy, 131) < 0.7) mixRgb(c, pal[d], 0.6);
+            } else if (d === DECOR.crack) {
+              if (tx === ty || (hash2(cx, cy, 133) < 0.5 && tx + ty === TEX - 1)) mixRgb(c, pal[d], 0.8);
+            } else if (d === DECOR.scorch) mixRgb(c, pal[d], 0.55 + hash2(gx, gy, 134) * 0.3);
+            else if (d === DECOR.blightFloor || d === DECOR.blightVein || d === DECOR.hazardYellow || d === DECOR.hazardBlack) {
+              mixRgb(c, pal[d], 0.84);
             }
-          } else if (d === DECOR.grime || d === DECOR.blightStain) {
-            // Grime and stains soak in unevenly, speckled over the old floor.
-            if (hash2(gx, gy, 131) < 0.3) c = pal[DECOR.floor];
+          } else {
+            const p = pal[d];
+            c[0] = p[0]; c[1] = p[1]; c[2] = p[2];
+            v *= 0.94 + hash2(gx, gy, 77) * 0.12;
           }
-          v *= 0.94 + hash2(gx, gy, 77) * 0.12;
           // Contact shadow: darkest against the wall, fading over half a cell.
           let ao = 1;
-          const near = (dist: number): number => (dist === 0 ? 0.5 : dist === 1 ? 0.72 : 0.9);
           if (nU && ty < 3) ao = Math.min(ao, near(ty));
           if (nD && ty > 0) ao = Math.min(ao, near(TEX - 1 - ty));
           if (nL && tx < 3) ao = Math.min(ao, near(tx));

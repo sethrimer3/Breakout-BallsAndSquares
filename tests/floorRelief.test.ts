@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addReliefLight, RELIEF_PERIOD, reliefHeight, reliefSlopes } from "../src/rendering/FloorRelief";
+import { addReliefLight, floorSlopeTiles, RELIEF_PERIOD, reliefHeight, reliefSlopes } from "../src/rendering/FloorRelief";
 import { sanitizeSaveData, SaveManager, type StorageLike } from "../src/progression/SaveManager";
 
 class MemStorage implements StorageLike {
@@ -46,6 +46,27 @@ describe("Floor relief", () => {
     const moved = new Float32Array(32 * 32);
     addReliefLight(moved, 32, 32, 100, 50, 128, 66, 20, 1, east, none);
     expect(Array.from(moved)).toEqual(Array.from(field));
+  });
+
+  it("gives each floor material its own slope tile, flat where there is none", () => {
+    const tiles = floorSlopeTiles();
+    const n = P * P;
+    expect(tiles.gx.length).toBe(n * 4);
+    const busy = (t: number): number => {
+      let k = 0;
+      for (let i = 0; i < n; i++) if (Math.abs(tiles.gx[t * n + i]) + Math.abs(tiles.gy[t * n + i]) > 0.2) k++;
+      return k;
+    };
+    expect(busy(0)).toBe(0);
+    for (const t of [1, 2, 3]) expect(busy(t)).toBeGreaterThan(n * 0.05);
+    // A light reads the tile of each texel's own cell.
+    const mats = new Uint8Array(8 * 8);
+    const field = new Float32Array(32 * 32);
+    addReliefLight(field, 32, 32, 0, 0, 16, 16, 30, 1, tiles.gx, tiles.gy, mats, 8);
+    expect(field.every((v) => v === 0)).toBe(true);
+    mats.fill(2);
+    addReliefLight(field, 32, 32, 0, 0, 16, 16, 30, 1, tiles.gx, tiles.gy, mats, 8);
+    expect(field.some((v) => v !== 0)).toBe(true);
   });
 
   it("defaults on, persists off, and sanitizes bad values", () => {

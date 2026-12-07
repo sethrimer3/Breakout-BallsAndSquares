@@ -5,19 +5,21 @@ import type { LightQuality } from "../systems/LightingSystem";
 import { LIGHT_KIND } from "../world/PixelWorld";
 import { visibleRoomLightIndices } from "./RoomLightIndex";
 import { TEX } from "./materials";
+import { FLOOR_MAT, metalHeight, stoneHeight } from "./floorMaterials";
 
 /**
- * A bump map for the lab floors: a fine concrete relief (soft lumps, grain,
- * pits and hairline scratches) that catches every nearby light, so the side
- * of each bump facing a soldier's glow, a muzzle flash, a fire or a ceiling
- * panel brightens and the side facing away darkens.
+ * A bump map for the floors, so the side of each deck plate's bevel and
+ * rivet, and of each flagstone, facing a soldier's glow, a muzzle flash, a
+ * fire or a ceiling panel brightens and the side facing away darkens.
  *
- * Inspired by Tower Defense's `GroundRelief` (height from a texture, slope
- * against the direction to each light, a grazing light height), but the
- * world here is far too big for world-sized masks and its view moves and
- * zooms, so:
- * - The height map is one small seamless tile (`RELIEF_PERIOD` floor texels),
- *   repeated across the world, its slope baked once (`reliefSlopes`).
+ * Inspired by Tower Defense's `GroundRelief` (slope against the direction to
+ * each light, a grazing light height), but the world here is far too big for
+ * world-sized masks and its view moves and zooms, so:
+ * - Each floor material (`floorMaterials.ts`: metal deck, stone, and a plain
+ *   concrete grain for anything else) has one small seamless height tile
+ *   (`RELIEF_PERIOD` floor texels), its slope baked once (`floorSlopeTiles`),
+ *   and each cell reads the tile of its own material
+ *   (`TerrainRenderer.floorMaterials`), so the bumps match the paint.
  * - The light is worked out on the CPU in floor-texel space (four texels a
  *   cell), only over the lit part of the view: each light adds its falloff
  *   times the slope toward it (`addReliefLight`, no square roots), so a few
@@ -25,8 +27,9 @@ import { TEX } from "./materials";
  *   the bumps are too fine to see, it fades away rather than grow.
  * - The steady ceiling panels are added once into a cached field padded
  *   round the view; floor-texel space doesn't change with zoom, so it lasts
- *   until the view leaves it or a panel goes out. Only soldiers, muzzle
- *   flashes, fires and flickering lights are added each frame.
+ *   until the view leaves it, a panel goes out, or (at most twice a second)
+ *   the floors under it change. Only soldiers, muzzle flashes, fires and
+ *   flickering lights are added each frame.
  * - The result is one small image, uploaded and scaled up crisply like the
  *   floor itself.
  *
@@ -44,6 +47,10 @@ const LIT_RGB = [226, 222, 212] as const;
 /** How strongly lit and shaded faces show. */
 const LIT = 0.38;
 const SHADE = 0.48;
+/** Slope scale for the metal and stone height patterns (a full seam reads steep). */
+const MATERIAL_SLOPE = 1.7;
+/** Seconds between rebuilds of the panels' cached relief while floors keep changing. */
+const FIXED_REFRESH = 0.5;
 /** Ceiling panels' share of the relief light (they are broad and soft). */
 const PANEL_K = 0.75;
 /** Spare floor texels cached round the view for the steady panels, as a share of the view. */
@@ -147,6 +154,39 @@ export function reliefSlopes(height: Float32Array, period = RELIEF_PERIOD): { gx
   return { gx, gy };
 }
 
+/** Texels in one slope tile. */
+const TILE_SIZE = RELIEF_PERIOD * RELIEF_PERIOD;
+
+/**
+ * The slope tiles, one per `FLOOR_MAT` in order (none is flat), back to back:
+ * metal deck plates, stone flagstones, and the plain concrete grain for
+ * anything else. Metal and stone keep their true scale so a seam reads as
+ * deep as a mortar joint; the grain is scaled to its own steepest.
+ */
+export function floorSlopeTiles(): { gx: Float32Array; gy: Float32Array } {
+  const gx = new Float32Array(TILE_SIZE * 4), gy = new Float32Array(TILE_SIZE * 4);
+  const fromHeight = (height: (x: number, y: number) => number, tile: number): void => {
+    const h = new Float32Array(TILE_SIZE);
+    for (let y = 0; y < RELIEF_PERIOD; y++) for (let x = 0; x < RELIEF_PERIOD; x++) h[y * RELIEF_PERIOD + x] = height(x, y);
+    const at = (x: number, y: number): number => h[((y + RELIEF_PERIOD) % RELIEF_PERIOD) * RELIEF_PERIOD + ((x + RELIEF_PERIOD) % RELIEF_PERIOD)];
+    for (let y = 0; y < RELIEF_PERIOD; y++) {
+      for (let x = 0; x < RELIEF_PERIOD; x++) {
+        const sx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
+        const sy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
+        const i = tile * TILE_SIZE + y * RELIEF_PERIOD + x;
+        gx[i] = Math.max(-1.5, Math.min(1.5, sx * MATERIAL_SLOPE));
+        gy[i] = Math.max(-1.5, Math.min(1.5, sy * MATERIAL_SLOPE));
+      }
+    }
+  };
+  fromHeight(metalHeight, FLOOR_MAT.metal);
+  fromHeight(stoneHeight, FLOOR_MAT.stone);
+  const grain = reliefSlopes(reliefHeight());
+  gx.set(grain.gx, FLOOR_MAT.plain * TILE_SIZE);
+  gy.set(grain.gy, FLOOR_MAT.plain * TILE_SIZE);
+  return { gx, gy };
+}
+
 /**
  * Add one light to a relief field: `field` is `fw` × `fh` floor texels whose
  * top-left texel is world texel (`fx0`, `fy0`); the light is at world texel
@@ -158,6 +198,7 @@ export function addReliefLight(
   field: Float32Array, fw: number, fh: number, fx0: number, fy0: number,
   lx: number, ly: number, r: number, k: number,
   gx: Float32Array, gy: Float32Array,
+  mat?: Uint8Array, matW = 0,
 ): void {
   const x0 = Math.max(0, Math.floor(lx - r - fx0)), x1 = Math.min(fw, Math.ceil(lx + r - fx0));
   const y0 = Math.max(0, Math.floor(ly - r - fy0)), y1 = Math.min(fh, Math.ceil(ly + r - fy0));
@@ -168,13 +209,15 @@ export function addReliefLight(
     const dy2 = dy * dy;
     if (dy2 >= 1) continue;
     const row = (ty & wrap) * RELIEF_PERIOD;
+    const matRow = ((ty / TEX) | 0) * matW;
     const out = y * fw;
     for (let x = x0; x < x1; x++) {
       const tx = x + fx0;
       const dx = (lx - tx - 0.5) * inv;
       const d2 = dx * dx + dy2;
       if (d2 >= 1) continue;
-      const s = row + (tx & wrap);
+      // Each cell's material picks its own slope tile.
+      const s = (mat ? mat[matRow + ((tx / TEX) | 0)] * TILE_SIZE : 0) + row + (tx & wrap);
       // Height rising toward the light means the surface faces away from it.
       field[out + x] -= k * FALL_LUT[(d2 * LUT_SIZE) | 0] * (gx[s] * dx + gy[s] * dy);
     }
@@ -191,7 +234,11 @@ export class FloorRelief {
   private field = new Float32Array(0);
   private lights: ReliefLight[] = Array.from({ length: LIGHT_BUDGET.high }, () => ({ x: 0, y: 0, r: 0, k: 0 }));
   /** The steady ceiling panels' relief over a padded box round the view, in floor texels. */
-  private fixed: { field: Float32Array; x0: number; y0: number; x1: number; y1: number; key: number; fixtures: unknown } | null = null;
+  private fixed: {
+    field: Float32Array; x0: number; y0: number; x1: number; y1: number; key: number; fixtures: unknown;
+    /** The floors' version it was built on, and when. */
+    floors: number; built: number;
+  } | null = null;
   /** Whether a lit steady panel reaches the view this frame. */
   private fixedLit = false;
 
@@ -233,6 +280,7 @@ export class FloorRelief {
    */
   private syncFixed(game: Game, now: number, tx0: number, ty0: number, tx1: number, ty1: number, unit: number): void {
     const { gx, gy } = this.slopes!;
+    const mats = game.terrain.floorMaterials;
     const fixtures = game.lighting.fixtures;
     const f = this.fixed;
     const inside = f !== null && f.fixtures === fixtures && tx0 >= f.x0 && ty0 >= f.y0 && tx1 <= f.x1 && ty1 <= f.y1;
@@ -257,27 +305,30 @@ export class FloorRelief {
       key = (Math.imul(key, 31) + i + 1) | 0;
       if (cx + R >= tx0 && cy + R >= ty0 && cx - R <= tx1 && cy - R <= ty1) this.fixedLit = true;
     }
-    if (inside && key === f!.key) return;
+    // Dug-out floors change the slopes under the panels too, but at most
+    // twice a second, so a firefight doesn't rebuild the field every frame.
+    const floors = game.terrain.floorVersion;
+    if (inside && key === f!.key && (floors === f!.floors || now - f!.built < FIXED_REFRESH)) return;
     const w = x1 - x0, h = y1 - y0;
     const field = f && f.field.length >= w * h ? f.field : new Float32Array(w * h);
     field.fill(0, 0, w * h);
     for (const i of lit) {
       const fx = fixtures[i]!;
       addReliefLight(field, w, h, x0, y0, fx.x / unit, fx.y / unit, fx.radius / unit,
-        Math.min(1, game.terrain.lightLevel(fx.light, now) * PANEL_K), gx, gy);
+        Math.min(1, game.terrain.lightLevel(fx.light, now) * PANEL_K), gx, gy, mats, game.world.width);
     }
-    this.fixed = { field, x0, y0, x1, y1, key, fixtures };
+    this.fixed = { field, x0, y0, x1, y1, key, fixtures, floors, built: now };
   }
 
   /**
    * Light the floor's relief. Call with `ctx` in CSS pixels (the renderer's
-   * dpr transform), after the floor and before the terrain. `slab` is the
-   * spawn room's bare slab (cells, end-exclusive), drawn apart from the floors.
+   * dpr transform), after the floor and before the terrain.
    */
-  draw(ctx: CanvasRenderingContext2D, game: Game, dpr: number, slab?: { x0: number; y0: number; x1: number; y1: number }): void {
+  draw(ctx: CanvasRenderingContext2D, game: Game, dpr: number): void {
     if (typeof document === "undefined") return;
-    this.slopes ??= reliefSlopes(reliefHeight());
+    this.slopes ??= floorSlopeTiles();
     const { gx, gy } = this.slopes;
+    const mats = game.terrain.floorMaterials;
     const cam = game.camera;
     const world = game.world;
     const unit = world.cellSize / TEX; // world units per floor texel
@@ -324,12 +375,11 @@ export class FloorRelief {
     } else field.fill(0, 0, w * h);
     for (let i = 0; i < n; i++) {
       const l = this.lights[i];
-      addReliefLight(field, w, h, tx0, ty0, l.x / unit, l.y / unit, l.r / unit, l.k, gx, gy);
+      addReliefLight(field, w, h, tx0, ty0, l.x / unit, l.y / unit, l.r / unit, l.k, gx, gy, mats, world.width);
     }
 
-    // To pixels, on the floor only (its texture is clear where there is no
-    // decor) and the spawn slab: lit faces lean toward the highlight, faces
-    // turned away toward black.
+    // To pixels, on the floors only (`floorMaterials`): lit faces lean
+    // toward the highlight, faces turned away toward black.
     if (!this.image || this.image.width < w || this.image.height < h) {
       this.image = new ImageData(Math.max(w, this.image?.width ?? 0), Math.max(h, this.image?.height ?? 0));
       this.canvas ??= document.createElement("canvas");
@@ -337,17 +387,15 @@ export class FloorRelief {
       this.canvas.height = this.image.height;
     }
     const img = this.image, data = img.data, iw = img.width;
-    const decor = world.decor, W = world.width;
+    const W = world.width;
     const litA = LIT * 255 * fade, shadeA = SHADE * 255 * fade;
     for (let y = 0; y < h; y++) {
-      const ty = y + ty0, cy = (ty / TEX) | 0;
-      const slabRow = slab !== undefined && cy >= slab.y0 && cy < slab.y1;
+      const row = (((y + ty0) / TEX) | 0) * W;
       let p = y * iw * 4;
       const f = y * w;
       for (let x = 0; x < w; x++, p += 4) {
-        const cx = ((x + tx0) / TEX) | 0;
         const v = field[f + x];
-        if ((v < 0.01 && v > -0.01) || (decor[cy * W + cx] === 0 && !(slabRow && cx >= slab!.x0 && cx < slab!.x1))) {
+        if ((v < 0.01 && v > -0.01) || mats[row + (((x + tx0) / TEX) | 0)] === 0) {
           data[p + 3] = 0;
           continue;
         }
