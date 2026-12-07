@@ -5,15 +5,15 @@ const VAULT_CELL = 47;
 /**
  * Ordered by discovery, with longer spacing deeper into the corridor. IDs also
  * drive FIND. The first cache is section 1 (~90 cells past the landing spot),
- * and area one (tier 1, see INFILTRATE.firstAreaCells) holds the first seven
- * caches before the tier 2 bulkhead at its far end.
+ * and each area (tier, 1000 cells: see INFILTRATE.firstAreaCells/tierLength)
+ * ends at a keycard bulkhead: tier 2 at section 15, tier 3 at section 31.
  */
 const VAULTS = [
   [1, "z1-core-primary"], [3, "z1-core-soldier-1"], [5, "z1-core-resources"],
   [7, "z1-special-1"], [9, "z1-special-3"], [11, "z1-core-blight"], [13, "z1-special-4"],
-  [15, "z1-core-keycard-t2"], [17, "z1-core-soldier-2"], [19, "z1-core-keycard-t3"],
+  [15, "z1-core-keycard-t2"], [17, "z1-core-soldier-2"], [19, "z2-secondary-grenade"],
   [22, "z1-special-2"], [25, "z1-core-flashlight"],
-  [28, "z2-core-secondary"], [31, "z2-secondary-grenade"], [35, "z2-special-1"],
+  [28, "z2-core-secondary"], [31, "z1-core-keycard-t3"], [35, "z2-special-1"],
   [39, "z2-core-soldier-3"], [43, "z2-secondary-turret"], [47, "z2-special-2"],
   [51, "z1-core-keycard-t4"], [56, "z2-special-3"], [61, "z1-core-map"],
   [66, "z1-core-cartography"], [71, "z1-core-air"], [76, "z1-core-formations"],
@@ -32,7 +32,7 @@ export interface InfiltrateMilestone { id: string; distance: number }
 export interface InfiltrateCheckpoint { tier: number; section: number; id: string }
 export const INFILTRATE_CHECKPOINTS: readonly InfiltrateCheckpoint[] = [
   { tier: 2, section: 15, id: "z1-core-keycard-t2" },
-  { tier: 3, section: 19, id: "z1-core-keycard-t3" },
+  { tier: 3, section: 31, id: "z1-core-keycard-t3" },
 ];
 /** Bulkhead placement inside its section (along-axis cells). */
 export const CHECKPOINT_DOOR = { x0: 30, layers: 6 } as const;
