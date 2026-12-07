@@ -114,9 +114,14 @@ describe("Infiltrate corridor", () => {
     let early = 0, late = 0;
     for (let c = 0; c < 40; c++) {
       early += infiltrateTier(20, c, 7);
-      late += infiltrateTier(INFILTRATE.tierLength * 3 + 20, c, 7);
+      late += infiltrateTier(INFILTRATE.firstAreaCells + INFILTRATE.tierLength * 2 + 20, c, 7);
     }
     expect(late / 40).toBeGreaterThan(early / 40 + 2);
+    // Area one is one long tier 1 stretch (bar the rare next-tier vein).
+    let area1 = 0;
+    for (let d = 0; d < INFILTRATE.firstAreaCells - 20; d += 5) for (let c = 0; c < 40; c += 4) area1 += Number(infiltrateTier(d, c, 7) <= 2);
+    expect(area1).toBe(Math.ceil((INFILTRATE.firstAreaCells - 20) / 5) * 10);
+    expect(infiltrateTier(INFILTRATE.firstAreaCells + 40, 0, 7)).toBeGreaterThanOrEqual(2);
     expect(infiltrateTier(1e7, 0, 7)).toBe(INFILTRATE.maxTier);
   });
 

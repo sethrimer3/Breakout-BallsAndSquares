@@ -43,7 +43,9 @@ export const INFILTRATE = {
   rebaseAt: 500,
   /** ...by this many cells. */
   rebaseShift: 380,
-  /** Cells walked per terrain tier (tier 1 for the first stretch). */
+  /** Area one (tier 1) runs this many cells from the very start... */
+  firstAreaCells: 1000,
+  /** ...then every later tier lasts this many cells. */
   tierLength: 170,
   maxTier: 11,
   /** Dark matte lab lighting for the streamed corridor. */
@@ -69,7 +71,8 @@ export const INFILTRATE = {
 /** Terrain tier at a total walked distance (cells), with dithered borders. */
 export function infiltrateTier(distance: number, c: number, seed: number): number {
   const jitter = (valueNoise(distance, c, 9, seed + 21) - 0.5) * 26;
-  let tier = 1 + Math.floor(Math.max(0, distance + jitter) / INFILTRATE.tierLength);
+  const d = Math.max(0, distance + jitter);
+  let tier = d < INFILTRATE.firstAreaCells ? 1 : 2 + Math.floor((d - INFILTRATE.firstAreaCells) / INFILTRATE.tierLength);
   // Rare veins of the next tier break up long stretches of one material.
   if (valueNoise(distance, c, 15, seed + 33) > 0.82) tier++;
   return Math.max(1, Math.min(INFILTRATE.maxTier, tier));
@@ -103,11 +106,15 @@ export class InfiltrateWorld {
   private plan?: InfiltrateLabSection;
   private readonly streamedDoors = new Map<number, Door>();
   leadDistance: number = INFILTRATE.startCell;
+  /** Walked distance (cells) the squad lands at: the last opened cache, or the start. */
+  readonly spawnDistance: number;
 
   constructor(private readonly world: PixelWorld, axis: InfiltrateAxis, band: number, readonly seed = INFILTRATE_WORLD_SEED,
     private readonly claims: readonly string[] = [],
     private readonly destroyedGenerators: Readonly<Record<string, boolean>> = {},
+    spawnDistance = 0,
   ) {
+    this.spawnDistance = Math.max(INFILTRATE.startCell, Math.round(spawnDistance));
     this.axis = axis;
     this.length = axis === "x" ? world.width : world.height;
     const cross = axis === "x" ? world.height : world.width;
@@ -172,12 +179,13 @@ export class InfiltrateWorld {
     w.tierMap = new Uint8Array(w.width * w.height);
     w.ambientRgb = INFILTRATE.ambientRgb;
     this.grownMask.fill(0);
-    this.offset = 0;
+    // Landing at a cache: the strip starts that far along, the squad still on grid cell startCell.
+    this.offset = this.spawnDistance - INFILTRATE.startCell;
     this.genFront = 0;
     this.plannedSection = -1;
     this.plan = undefined;
     this.streamedDoors.clear();
-    this.leadDistance = INFILTRATE.startCell;
+    this.leadDistance = this.spawnDistance;
     this.rngState = (this.seed ^ 0x9e3779b9) >>> 0 || 1;
     this.growAcc = 0;
     this.front.fill(0);
@@ -304,6 +312,8 @@ export class InfiltrateWorld {
     const transpose: Record<NonNullable<RoomLight["wallFace"]>, RoomLight["wallFace"]> =
       { north: "west", south: "east", west: "north", east: "south" };
     const addLight = (l: RoomLight): void => {
+      // A run that lands mid-section has no grid behind its first slice.
+      if (base + Math.min(l.x0, l.x1, l.cx0, l.cx1) < 0) return;
       if (w.decor[y(l.x0, l.y0) * w.width + x(l.x0, l.y0)] !== DECOR.lightPanel) return;
       w.roomLights.push({ ...l, x0: x(l.x0, l.y0), x1: x(l.x1, l.y1), y0: y(l.x0, l.y0), y1: y(l.x1, l.y1),
         cx0: x(l.cx0, l.cy0), cx1: x(l.cx1, l.cy1), cy0: y(l.cx0, l.cy0), cy1: y(l.cx1, l.cy1),
@@ -313,6 +323,7 @@ export class InfiltrateWorld {
       if (l.kind !== LIGHT_KIND.wash && l.kind !== LIGHT_KIND.blight) addLight(l);
     }
     for (const spot of source.sentrySpots) {
+      if (base + Math.min(spot.rx0, spot.rx1, spot.x / cs) < 0) continue;
       w.sentrySpots.push({ ...spot, x: x(spot.x / cs, spot.y / cs) * cs, y: y(spot.x / cs, spot.y / cs) * cs,
         rx0: x(spot.rx0, spot.ry0), rx1: x(spot.rx1, spot.ry1), ry0: y(spot.rx0, spot.ry0), ry1: y(spot.rx1, spot.ry1) });
     }

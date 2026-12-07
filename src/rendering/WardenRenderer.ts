@@ -52,9 +52,9 @@ export class WardenRenderer {
     // Health bars over wounded wardens.
     for (const w of sys.wardens) {
       if (!w.alive || w.hp >= w.maxHp || !visible(w.x, w.y)) continue;
-      const bw = 14 * cam.zoom, bh = Math.max(2, 1.5 * cam.zoom);
+      const bw = (w.kind === "mite" ? 7 : 14) * cam.zoom, bh = Math.max(2, 1.5 * cam.zoom);
       const sx = cam.worldToScreenX(w.x) - bw / 2;
-      const sy = cam.worldToScreenY(w.y - WARDEN.hitRadius - 5);
+      const sy = cam.worldToScreenY(w.y - w.hitRadius - (w.kind === "mite" ? 3 : 5));
       ctx.fillStyle = "#1a0610";
       ctx.fillRect(Math.round(sx - 1), Math.round(sy - 1), Math.round(bw + 2), Math.round(bh + 2));
       ctx.fillStyle = "#ff4b8b";
@@ -109,7 +109,28 @@ export class WardenRenderer {
     }
   }
 
+  /** A Blight mite: a small scuttling tick with six legs and one beady eye. */
+  private mite(w: Warden, t: number): void {
+    const b = this.batch;
+    const ca = Math.cos(w.facing), sa = Math.sin(w.facing);
+    const R = w.radius + Math.sin(w.phase * 5) * 0.25;
+    const step = w.state === "chase" ? Math.sin(t * 18 + w.id) : Math.sin(t * 4 + w.id) * 0.4;
+    for (let k = 0; k < 6; k++) {
+      const side = k < 3 ? 1 : -1;
+      const a = w.facing + side * (0.9 + (k % 3) * 0.6) + (k % 2 ? step : -step) * 0.25;
+      const x0 = w.x + Math.cos(a) * (R - 0.5), y0 = w.y + Math.sin(a) * (R - 0.5);
+      b.line(x0, y0, x0 + Math.cos(a) * 2.2, y0 + Math.sin(a) * 2.2, PINK[1]);
+    }
+    const hurt = w.hurt > 0;
+    b.disc(w.x - 0.5, w.y - 0.5, R, (dx, dy, edge) =>
+      hurt ? (edge ? PINK[4] : PINK[5]) : edge ? PINK[0] : dx + dy < -1 ? PINK[4] : dx + dy < 1 ? PINK[3] : PINK[2]);
+    const ex = w.x + ca * R * 0.55, ey = w.y + sa * R * 0.55;
+    b.put(ex, ey, BONE[1]);
+    this.glow.put(ex, ey, w.state === "chase" ? "#ffffff" : PINK[4]);
+  }
+
   private warden(w: Warden, t: number): void {
+    if (w.kind === "mite") return this.mite(w, t);
     const b = this.batch;
     const hurt = w.hurt > 0;
     const windup = w.state === "windup" ? 1 - w.timer / WARDEN.lungeWindup : 0;

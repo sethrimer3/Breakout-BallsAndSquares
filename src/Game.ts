@@ -61,6 +61,7 @@ import type { Door } from "./world/PixelWorld";
 import type { GameMode, LabWorldProgress } from "./progression/SaveManager";
 import { bandCellsFor, INFILTRATE, InfiltrateWorld, milestoneGeneratorKey, type InfiltrateAxis } from "./world/InfiltrateWorld";
 import { engagementRange, InfiltrateSquad, SQUAD, type SquadTarget } from "./systems/InfiltrateSquad";
+import { infiltrateGuardRoster, infiltrateRespawnDistance } from "./world/InfiltrateMilestones";
 import { worldOfTier } from "./world/tierEconomy";
 
 export type Flash = MuzzleLight;
@@ -437,6 +438,7 @@ export class Game {
       },
     }, () => this.rng.next());
     this.specials.isShielded = (id) => this.wardens.isGuarded(id);
+    this.wardens.rosterFor = (id) => (this.infiltrate ? infiltrateGuardRoster(id) : null);
     this.exoticBursts = new ExoticBurstSystem(() => this.soldiers, {
       onBurst: (x, y) => {
         this.audio.playGlassShatter(x, y);
@@ -776,8 +778,10 @@ export class Game {
     const vh = this.canvas.clientHeight || window.innerHeight || 1;
     const axis: InfiltrateAxis = vw >= vh ? "x" : "y";
     const band = bandCellsFor(axis === "x" ? vh : vw, this.world.cellSize);
+    // Each run lands at the farthest gold cache this profile has opened.
     const inf = new InfiltrateWorld(this.world, axis, band, undefined,
-      this.save.data.infiltrateClaims, this.labSave.destroyedGenerators);
+      this.save.data.infiltrateClaims, this.labSave.destroyedGenerators,
+      infiltrateRespawnDistance(this.save.data.infiltrateClaims));
     inf.reset();
     this.infiltrate = inf;
     this.worldIsInfiltrate = true;
@@ -896,7 +900,7 @@ export class Game {
       for (let i = fixtures; i < w.roomLights.length; i++) this.fixtures.add(w.roomLights[i], i);
       for (let i = sentries; i < w.sentrySpots.length; i++) this.sentries.add(w.sentrySpots[i]);
       for (let i = spots; i < w.upgradeSpots.length; i++) this.wardens.guard(this.specials.add(w.upgradeSpots[i]));
-      const walked = Math.max(0, Math.floor(inf.distanceAt(lead) - INFILTRATE.startCell));
+      const walked = Math.max(0, Math.floor(inf.distanceAt(lead) - inf.spawnDistance));
       if (walked > this.runStats.maxDepth) this.runStats.maxDepth = walked;
     }
     this.wallSpeed = inf.wallSpeed(this.runStats.time, this.stats.blightGraceSeconds, this.stats.blightRateMultiplier, lead);
@@ -2237,8 +2241,8 @@ export class Game {
   /** A Blight Warden fell: a burst of pink gore and a heavy drop of its zone's loot. */
   private onWardenKilled(w: Warden): void {
     this.audio.playDestroy(w.x, w.y);
-    this.addScreenShake(4);
-    for (let i = 0; i < 28; i++) {
+    this.addScreenShake(w.kind === "mite" ? 1.5 : 4);
+    for (let i = 0; i < (w.kind === "mite" ? 10 : 28); i++) {
       const a = this.rng.range(0, Math.PI * 2);
       const sp = this.rng.range(25, 140);
       this.particles.spawn(PKind.Debris, w.x, w.y, Math.cos(a) * sp, Math.sin(a) * sp, this.rng.range(0.35, 0.8), 1, i % 3 ? 0xd8267a : 0x5a0f36, 4);
@@ -2247,7 +2251,7 @@ export class Game {
     const cx = Math.floor(w.x / this.world.cellSize);
     const cy = Math.floor(w.y / this.world.cellSize);
     const loot = this.terrainLoot(cx, cy, this.world.zoneAt(cx, cy));
-    this.loot.spawnDropsForBlock(w.x, w.y, 8, this.stats.pickupLifetime, this.rng, loot.kind, loot.value);
+    this.loot.spawnDropsForBlock(w.x, w.y, w.kind === "mite" ? 2 : 8, this.stats.pickupLifetime, this.rng, loot.kind, loot.value);
   }
 
   /** A dormant pixel crumbled to Necrosis Protocol: a puff of dark dust. */
