@@ -2,21 +2,22 @@ import { describe, expect, it } from "vitest";
 import { INFILTRATE_WORLD_SEED } from "../src/core/WorldSeed";
 import { SaveManager, type StorageLike } from "../src/progression/SaveManager";
 import { needsSpecial, SPECIAL_UNLOCKS } from "../src/progression/specialUnlocks";
-import { BlightWardenSystem } from "../src/systems/BlightWardens";
+import { BlightWardenSystem, MITE } from "../src/systems/BlightWardens";
 import { SpecialUpgradeSystem } from "../src/systems/SpecialUpgrades";
 import { collapseStrength, infiltrateSectionKind } from "../src/world/InfiltrateLab";
 import {
-  CHECKPOINT_DOOR, INFILTRATE_CHECKPOINTS, INFILTRATE_MILESTONES, INFILTRATE_SECTION_CELLS, nextInfiltrateMilestone,
+  CHECKPOINT_DOOR, INFILTRATE_CHECKPOINTS, INFILTRATE_GUARDS, INFILTRATE_MILESTONES, INFILTRATE_SECTION_CELLS,
+  infiltrateGuardRoster, infiltrateRespawnDistance, nextInfiltrateMilestone,
 } from "../src/world/InfiltrateMilestones";
-import { InfiltrateWorld, type InfiltrateAxis } from "../src/world/InfiltrateWorld";
+import { INFILTRATE, InfiltrateWorld, type InfiltrateAxis } from "../src/world/InfiltrateWorld";
 import { MAT, PixelWorld } from "../src/world/PixelWorld";
 import { DoorSystem } from "../src/world/DoorSystem";
 
-function strip(axis: InfiltrateAxis = "x", band = 40, claims: string[] = []) {
+function strip(axis: InfiltrateAxis = "x", band = 40, claims: string[] = [], spawn = 0) {
   const w = new PixelWorld({
     width: axis === "x" ? 672 : 72, height: axis === "y" ? 672 : 72, cellSize: 8, roomSize: 10,
   });
-  const inf = new InfiltrateWorld(w, axis, band, undefined, claims);
+  const inf = new InfiltrateWorld(w, axis, band, undefined, claims, {}, spawn);
   inf.reset();
   return { w, inf };
 }
@@ -134,7 +135,7 @@ describe("streamed Infiltrate lab", () => {
   });
 
   it.each([["x", 28], ["y", 44]] as const)("seals tier 2 and tier 3 keycard vaults behind full-width access bulkheads (%s, width %s)", (axis, band) => {
-    const { w, inf } = strip(axis, band);
+    const { w, inf } = strip(axis, band, [], 900);
     while (inf.ensureAhead(490)) { /* stream past both checkpoints */ }
     expect(INFILTRATE_CHECKPOINTS.map((cp) => cp.tier)).toEqual([2, 3]);
     for (const cp of INFILTRATE_CHECKPOINTS) {
@@ -149,7 +150,7 @@ describe("streamed Infiltrate lab", () => {
           const i = inf.idx(start + layer - inf.offset, c);
           expect(w.mat[i]).toBe(MAT.door);
           expect(w.doorId[i]).toBe(door.id);
-          expect(w.health[i]).toBe(w.maxHealthAt(inf.cx(start + layer, c), inf.cy(start + layer, c)));
+          expect(w.health[i]).toBe(w.maxHealthAt(inf.cx(start + layer - inf.offset, c), inf.cy(start + layer - inf.offset, c)));
         }
       }
       // The keycard's gold block sits right behind it, before the next section.
@@ -166,7 +167,7 @@ describe("streamed Infiltrate lab", () => {
   });
 
   it("opens a whole bulkhead with one keycard hit once the card is owned", () => {
-    const { w, inf } = strip("x", 32);
+    const { w, inf } = strip("x", 32, [], 900);
     while (inf.ensureAhead(300)) { /* stream to the tier 2 checkpoint */ }
     const door = w.doors.find((d) => d.access && d.tier === 2)!;
     const doors = new DoorSystem(w);
@@ -182,5 +183,57 @@ describe("streamed Infiltrate lab", () => {
     const kinds = Array.from({ length: 120 }, (_, k) => infiltrateSectionKind(k, INFILTRATE_WORLD_SEED));
     for (const kind of ["offices", "atrium", "cells", "checkpoint"] as const) expect(kinds).toContain(kind);
     expect(kinds.some((kind, k) => kind === "atrium" && kinds[k + 1] === "atrium")).toBe(false);
+  });
+
+  it("puts the first cache about 100 cells out and keeps area one about 1000 cells long", () => {
+    const first = INFILTRATE_MILESTONES[0];
+    expect(first.distance - INFILTRATE.startCell).toBeGreaterThanOrEqual(80);
+    expect(first.distance - INFILTRATE.startCell).toBeLessThanOrEqual(110);
+    expect(INFILTRATE.firstAreaCells).toBe(1000);
+    // The tier 2 bulkhead closes area one.
+    const t2 = INFILTRATE_CHECKPOINTS.find((cp) => cp.tier === 2)!;
+    const door = t2.section * INFILTRATE_SECTION_CELLS + CHECKPOINT_DOOR.x0;
+    expect(Math.abs(door - INFILTRATE.firstAreaCells)).toBeLessThan(INFILTRATE_SECTION_CELLS);
+  });
+
+  it("lands each run at the farthest opened cache", () => {
+    expect(infiltrateRespawnDistance([])).toBe(0);
+    const [a, b, c] = INFILTRATE_MILESTONES;
+    expect(infiltrateRespawnDistance([c.id, a.id])).toBe(c.distance);
+    const { w, inf } = strip("x", 40, [a.id, b.id], infiltrateRespawnDistance([a.id, b.id]));
+    expect(inf.spawnDistance).toBe(b.distance);
+    expect(inf.leadDistance).toBe(b.distance);
+    expect(inf.distanceAt(INFILTRATE.startCell)).toBe(b.distance);
+    // The squad lands in the open vault floor, and the next cache streams in ahead.
+    const mid = Math.floor((inf.c0 + inf.c1) / 2);
+    for (let da = -2; da <= 2; da++) expect(w.health[inf.idx(INFILTRATE.startCell + da, mid)]).toBe(0);
+    while (inf.ensureAhead(INFILTRATE.startCell + 60)) { /* walk on toward the next cache */ }
+    expect(w.upgradeSpots.some((spot) => spot.id === c.id)).toBe(true);
+    expect(w.upgradeSpots.some((spot) => spot.id === b.id)).toBe(false);
+  });
+
+  it("guards the early caches with a few small mites and saves Wardens for later", () => {
+    expect(infiltrateGuardRoster(INFILTRATE_MILESTONES[0].id)).toEqual({ kind: "mite", count: INFILTRATE_GUARDS.firstMites });
+    for (let k = 1; k < INFILTRATE_GUARDS.wardensFrom - 1; k++) expect(infiltrateGuardRoster(INFILTRATE_MILESTONES[k].id)?.kind).toBe("mite");
+    expect(infiltrateGuardRoster(INFILTRATE_MILESTONES[INFILTRATE_GUARDS.wardensFrom - 1].id)).toEqual({ kind: "warden", count: 2 });
+    expect(infiltrateGuardRoster("not-a-cache")).toBeNull();
+    const { w } = strip();
+    const specials = new SpecialUpgradeSystem(w, () => []);
+    const guards = new BlightWardenSystem(w);
+    guards.rosterFor = infiltrateGuardRoster;
+    specials.reset([]);
+    guards.reset(specials.blocks);
+    const first = INFILTRATE_MILESTONES[0].id;
+    const mites = guards.wardens.filter((g) => g.blockId === first);
+    expect(mites).toHaveLength(INFILTRATE_GUARDS.firstMites);
+    for (const m of mites) {
+      expect(m.kind).toBe("mite");
+      expect(m.radius).toBe(MITE.radius);
+    }
+    // Mites never lunge or spit, even point-blank.
+    const soldier = { alive: true, x: mites[0].x + 20, y: mites[0].y, radius: 3 } as never;
+    for (let t = 0; t < 120; t++) guards.update(1 / 30, [soldier]);
+    expect(guards.spits).toHaveLength(0);
+    expect(guards.wardens.every((g) => g.state !== "windup" && g.state !== "lunge")).toBe(true);
   });
 });

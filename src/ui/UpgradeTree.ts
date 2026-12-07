@@ -25,6 +25,7 @@ import {
   type UpgradeId,
 } from "../progression/UpgradeDefinitions";
 import { essenceIcon } from "./essenceIcon";
+import { TreeFlicker } from "./treeFlicker";
 import { paletteColor, sprite, UI_COLORS, type SpriteName } from "./pixelArt";
 import { attachScrollArrows, type ScrollArrowsHandle } from "./scrollArrows";
 import {
@@ -1155,13 +1156,52 @@ export class UpgradeTree {
 
   private poweredOnAt = -Infinity;
   private powerOpacity = 1;
+  private flicker = new TreeFlicker();
+  /** Elements dimmed by the current flicker, with the opacity last written. */
+  private flickerLit = new Map<HTMLElement, number>();
 
   private updatePowerOn(time: number): void {
     const intro = Math.min(1, 0.12 + Math.max(0, time - this.poweredOnAt) / 160);
-    const opacity = reducedMotion() ? 1 : Math.round(intro * (1 - 0.24 * this.game.audio.upgradeTreeFlicker) * 100) / 100;
-    if (opacity === this.powerOpacity) return;
-    this.powerOpacity = opacity;
-    this.fitBoxEl.style.opacity = opacity === 1 ? "" : String(opacity);
+    const opacity = reducedMotion() ? 1 : Math.round(intro * 100) / 100;
+    if (opacity !== this.powerOpacity) {
+      this.powerOpacity = opacity;
+      this.fitBoxEl.style.opacity = opacity === 1 ? "" : String(opacity);
+    }
+    this.updateFlicker(reducedMotion() ? 0 : this.game.audio.upgradeTreeFlicker);
+  }
+
+  /** Pieces of the matrix that flicker on their own, each re-rolled per audio spike. */
+  private flickerTargets(): HTMLElement[] {
+    const els: HTMLElement[] = [this.titleEl, this.subEl, this.tabsEl, this.legendEl, this.linksEl, this.coreHubEl];
+    const close = this.root.querySelector(".tree-close") as HTMLElement | null;
+    const footer = this.root.querySelector(".tree-footer") as HTMLElement | null;
+    if (close) els.push(close);
+    if (footer) els.push(footer);
+    for (const b of this.activeBodies) {
+      const el = b.id === HUB_ID ? null : this.nodeEls.get(b.id);
+      if (el) els.push(el);
+    }
+    return els;
+  }
+
+  private updateFlicker(strength: number): void {
+    this.flicker.update(strength);
+    if (strength <= 0 && this.flickerLit.size === 0) return;
+    const seen = new Set<HTMLElement>();
+    for (const el of this.flickerTargets()) {
+      seen.add(el);
+      const level = Math.round(this.flicker.level(el, strength) * 100) / 100;
+      const prev = this.flickerLit.get(el) ?? 1;
+      if (level === prev) continue;
+      el.style.opacity = level >= 1 ? "" : String(level);
+      if (level >= 1) this.flickerLit.delete(el);
+      else this.flickerLit.set(el, level);
+    }
+    for (const el of [...this.flickerLit.keys()]) {
+      if (seen.has(el)) continue;
+      el.style.opacity = "";
+      this.flickerLit.delete(el);
+    }
   }
 
   private frame = (time: number): void => {
@@ -1798,6 +1838,7 @@ export class UpgradeTree {
     this.poweredOnAt = -Infinity;
     this.powerOpacity = 1;
     this.fitBoxEl.style.opacity = "";
+    this.updateFlicker(0);
     this.hideTooltip();
     this.root.classList.add("hidden");
     cancelAnimationFrame(this.raf);

@@ -53,10 +53,32 @@ export const WARDEN = {
   biteCooldown: 0.8,
 } as const;
 
+/**
+ * Blight mites: the small, simple guards of the early Infiltrate caches. They
+ * only chase and nip: no lunge, no spores, a quarter of a Warden's health.
+ */
+export const MITE = {
+  radius: 3,
+  hitRadius: 4,
+  hpBlocks: 1,
+  speed: 30,
+  aggroCells: 9,
+  leashCells: 7,
+  biteCooldown: 1.1,
+} as const;
+
+export type WardenKind = "warden" | "mite";
+/** Which guards (and how many) hold a gold block. */
+export interface GuardRoster { kind: WardenKind; count: number }
+
 export type WardenState = "guard" | "chase" | "windup" | "lunge";
 
 export interface Warden {
   id: number;
+  kind: WardenKind;
+  /** Body radius for movement, and the radius hits land within. */
+  radius: number;
+  hitRadius: number;
   /** Id of the gold block it guards. */
   blockId: string;
   /** Block center (world units). */
@@ -144,6 +166,8 @@ export class BlightWardenSystem implements BulletTargets {
   private selected: Warden | null = null;
   /** Living wardens per guarded block id. */
   private guards = new Map<string, number>();
+  /** Overrides the default Warden pair for a block (Infiltrate's early caches). */
+  rosterFor: (blockId: string) => GuardRoster | null = () => null;
   get targetKey(): object | null {
     return this.selected;
   }
@@ -189,13 +213,19 @@ export class BlightWardenSystem implements BulletTargets {
     const hx = (b.x0 + b.x1) / 2;
     const hy = (b.y0 + b.y1) / 2;
     const tier = Math.max(1, this.world.fillTierAt(b.cx, b.cy));
-    const hp = wardenHealth(tier);
-    const posts = this.guardPosts(hx, hy);
-    for (let k = 0; k < WARDEN.perBlock; k++) {
+    const roster = this.rosterFor(b.id) ?? { kind: "warden", count: WARDEN.perBlock };
+    const mite = roster.kind === "mite";
+    const hp = mite ? tierHealth(tier) * MITE.hpBlocks : wardenHealth(tier);
+    const radius = mite ? MITE.radius : WARDEN.radius;
+    const posts = this.guardPosts(hx, hy, roster.count, radius);
+    for (let k = 0; k < roster.count; k++) {
       const [px, py] = posts[k];
       const a = Math.atan2(py - hy, px - hx);
       this.wardens.push({
         id: nextId++,
+        kind: roster.kind,
+        radius,
+        hitRadius: mite ? MITE.hitRadius : WARDEN.hitRadius,
         blockId: b.id,
         homeX: hx,
         homeY: hy,
@@ -221,7 +251,7 @@ export class BlightWardenSystem implements BulletTargets {
         struck: new Set(),
       });
     }
-    this.guards.set(b.id, WARDEN.perBlock);
+    this.guards.set(b.id, roster.count);
   }
 
   shift(dx: number, dy: number, blocks: readonly SpecialBlock[]): void {
@@ -247,19 +277,19 @@ export class BlightWardenSystem implements BulletTargets {
    * posts are searched on rings from close in to farther out, and each next
    * post is the clear spot farthest (by angle) from those already taken.
    */
-  private guardPosts(hx: number, hy: number): [number, number][] {
+  private guardPosts(hx: number, hy: number, count: number, radius: number): [number, number][] {
     const cs = this.world.cellSize;
     const clear: [number, number, number][] = [];
     for (let rc = WARDEN.postMinCells; rc <= WARDEN.postMaxCells + 1e-6; rc += 0.5) {
       for (let k = 0; k < 24; k++) {
         const a = (k / 24) * Math.PI * 2;
         const x = hx + Math.cos(a) * rc * cs, y = hy + Math.sin(a) * rc * cs;
-        if (clearOfCells(this.world, x, y, WARDEN.radius + 1)) clear.push([x, y, a]);
+        if (clearOfCells(this.world, x, y, radius + 1)) clear.push([x, y, a]);
       }
     }
     const posts: [number, number, number][] = [];
     if (clear.length === 0) {
-      for (let k = 0; k < WARDEN.perBlock; k++) posts.push([hx + (k ? -1 : 1) * WARDEN.postMinCells * cs, hy, 0]);
+      for (let k = 0; k < count; k++) posts.push([hx + Math.cos(k * 2.4) * WARDEN.postMinCells * cs, hy + Math.sin(k * 2.4) * WARDEN.postMinCells * cs, 0]);
       return posts.map(([x, y]) => [x, y]);
     }
     // Start from the clear spot facing most into the room (the middle of the clear arc).
@@ -272,7 +302,7 @@ export class BlightWardenSystem implements BulletTargets {
     const angDist = (a: number, b: number): number => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
     clear.sort((p, q) => angDist(p[2], open) - angDist(q[2], open));
     posts.push(clear[0]);
-    while (posts.length < WARDEN.perBlock) {
+    while (posts.length < count) {
       let best = clear[0];
       let bestD = -1;
       for (const c of clear) {
@@ -302,6 +332,8 @@ export class BlightWardenSystem implements BulletTargets {
     const cs = this.world.cellSize;
     for (const w of this.wardens) {
       if (!w.alive) continue;
+      const mite = w.kind === "mite";
+      const aggroCells = mite ? MITE.aggroCells : WARDEN.aggroCells;
       w.phase += dt;
       if (w.hurt > 0) w.hurt = Math.max(0, w.hurt - dt);
       if (w.aggro > 0) w.aggro = Math.max(0, w.aggro - dt);
@@ -316,8 +348,8 @@ export class BlightWardenSystem implements BulletTargets {
         if (!s.alive) continue;
         const d = Math.hypot(s.x - w.x, s.y - w.y);
         if (d >= best) continue;
-        const near = d <= WARDEN.aggroCells * cs;
-        if ((near && hasLineOfSight(this.world, w.x, w.y, s.x, s.y)) || (w.aggro > 0 && d <= WARDEN.aggroCells * cs * 1.6)) {
+        const near = d <= aggroCells * cs;
+        if ((near && hasLineOfSight(this.world, w.x, w.y, s.x, s.y)) || (w.aggro > 0 && d <= aggroCells * cs * 1.6)) {
           best = d;
           target = s;
         }
@@ -341,7 +373,7 @@ export class BlightWardenSystem implements BulletTargets {
         this.move(w, w.vx * dt, w.vy * dt);
         for (const s of soldiers) {
           if (!s.alive || w.struck.has(s)) continue;
-          if (Math.hypot(s.x - w.x, s.y - w.y) <= WARDEN.hitRadius + s.radius) {
+          if (Math.hypot(s.x - w.x, s.y - w.y) <= w.hitRadius + s.radius) {
             w.struck.add(s);
             this.events.onSoldierHit?.(s, wardenDamage(w.tier) * 2, w.x, w.y);
           }
@@ -368,7 +400,7 @@ export class BlightWardenSystem implements BulletTargets {
 
       w.state = "chase";
       w.facing = Math.atan2(target.y - w.y, target.x - w.x);
-      if (best <= WARDEN.lungeCells * cs && w.lungeCd <= 0) {
+      if (!mite && best <= WARDEN.lungeCells * cs && w.lungeCd <= 0) {
         w.state = "windup";
         w.timer = WARDEN.lungeWindup;
         continue;
@@ -379,22 +411,22 @@ export class BlightWardenSystem implements BulletTargets {
       const lx = tx - w.homeX;
       const ly = ty - w.homeY;
       const ld = Math.hypot(lx, ly);
-      const leash = WARDEN.leashCells * cs;
+      const leash = (mite ? MITE.leashCells : WARDEN.leashCells) * cs;
       if (ld > leash) {
         tx = w.homeX + (lx / ld) * leash;
         ty = w.homeY + (ly / ld) * leash;
       }
-      if (best > WARDEN.hitRadius + target.radius) this.seek(w, tx, ty, WARDEN.speed, dt);
+      if (best > w.hitRadius + target.radius) this.seek(w, tx, ty, mite ? MITE.speed : WARDEN.speed, dt);
       else if (w.biteCd <= 0) {
-        w.biteCd = WARDEN.biteCooldown;
+        w.biteCd = mite ? MITE.biteCooldown : WARDEN.biteCooldown;
         this.events.onSoldierHit?.(target, wardenDamage(w.tier), w.x, w.y);
       }
-      if (w.spitCd <= 0 && best > WARDEN.lungeCells * cs * 0.8) {
+      if (!mite && w.spitCd <= 0 && best > WARDEN.lungeCells * cs * 0.8) {
         w.spitCd = WARDEN.spitCooldown;
         const a = w.facing;
         this.spits.push({
-          x: w.x + Math.cos(a) * WARDEN.hitRadius,
-          y: w.y + Math.sin(a) * WARDEN.hitRadius,
+          x: w.x + Math.cos(a) * w.hitRadius,
+          y: w.y + Math.sin(a) * w.hitRadius,
           vx: Math.cos(a) * WARDEN.spitSpeed,
           vy: Math.sin(a) * WARDEN.spitSpeed,
           life: WARDEN.spitLife,
@@ -409,7 +441,6 @@ export class BlightWardenSystem implements BulletTargets {
 
   /** Push overlapping wardens apart so a pair never melts into one blob. */
   private separate(): void {
-    const min = WARDEN.radius * 2;
     const list = this.wardens;
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
@@ -417,6 +448,7 @@ export class BlightWardenSystem implements BulletTargets {
       for (let j = i + 1; j < list.length; j++) {
         const b = list[j];
         if (!b.alive || b.blockId !== a.blockId) continue;
+        const min = a.radius + b.radius;
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let d = Math.hypot(dx, dy);
@@ -443,7 +475,7 @@ export class BlightWardenSystem implements BulletTargets {
   }
 
   private move(w: Warden, mx: number, my: number): void {
-    const r = WARDEN.radius;
+    const r = w.radius;
     if (clearOfCells(this.world, w.x + mx, w.y, r)) w.x += mx;
     if (clearOfCells(this.world, w.x, w.y + my, r)) w.y += my;
   }
@@ -479,9 +511,9 @@ export class BlightWardenSystem implements BulletTargets {
   raycast(ox: number, oy: number, dx: number, dy: number, maxDist: number, ignored?: ReadonlySet<object>): number {
     this.selected = null;
     let best = maxDist;
-    const r = WARDEN.hitRadius;
     for (const w of this.wardens) {
       if (!w.alive || ignored?.has(w)) continue;
+      const r = w.hitRadius;
       const fx = ox - w.x;
       const fy = oy - w.y;
       const b = fx * dx + fy * dy;
@@ -507,7 +539,7 @@ export class BlightWardenSystem implements BulletTargets {
 
   explode(x: number, y: number, radius: number, damage: number): void {
     for (const w of this.wardens) {
-      if (w.alive && Math.hypot(w.x - x, w.y - y) <= radius + WARDEN.hitRadius) this.damage(w, damage, w.x, w.y);
+      if (w.alive && Math.hypot(w.x - x, w.y - y) <= radius + w.hitRadius) this.damage(w, damage, w.x, w.y);
     }
   }
 
