@@ -82,12 +82,7 @@ button {
 }
 
 /* Notched pixel frame (the four offset copies leave the corners open). */
-.hud-bar,
-.hud-stats,
-.growth-meter,
 .gm-track,
-.hud-help-btn,
-.hud-help-popover,
 .debug-panel,
 .debug-controls button,
 .panel,
@@ -144,90 +139,10 @@ button {
   pointer-events: none;
 }
 
-.hud-bar {
-  position: absolute;
-  top: 12px;
-  left: 0;
-  right: 0;
-  margin: 0 auto;
-  width: fit-content;
-  max-width: calc(100% - 16px);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  background: var(--bg-1);
-}
-
-.hud-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 10px;
-  min-width: 72px;
-  border-right: var(--px2) solid var(--bg-2);
-}
-.hud-item:last-child {
-  border-right: none;
-}
-
-.hud-label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-family: var(--font-small);
-  font-size: var(--f8);
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.hud-value {
-  font-size: var(--f16);
-  line-height: 1;
-  color: #eaf6ff;
-  white-space: nowrap;
-}
-
-.hud-currency .hud-label,
-.hud-currency .hud-value,
-.hud-bank .hud-label,
-.hud-bank .hud-value {
-  color: var(--gold);
-}
-
-.hud-crystals .hud-label,
-.hud-crystals .hud-value {
-  color: var(--orange);
-}
-
-.hud-stats {
-  position: absolute;
-  left: 14px;
-  bottom: 14px;
-  padding: 8px 10px;
-  background: var(--bg-1);
-  font-size: var(--f8);
-  font-family: var(--font-small);
-  line-height: 2;
-  color: #b9d2ea;
-}
-.hud-stats b {
-  display: inline-block;
-  width: 44px;
-  color: var(--muted);
-}
-
-/* Bottom-Middle Growth Rate Meter */
+/* Blight growth meter: the bottom strip of the helmet panel. */
 .growth-meter {
   --gm: var(--pink);
   --fc: var(--gm);
-  position: absolute;
-  bottom: 14px;
-  left: 0;
-  right: 0;
-  margin: 0 auto;
-  width: min(440px, 56vw);
-  padding: 8px 10px;
-  background: var(--bg-0);
 }
 
 .gm-header {
@@ -364,45 +279,6 @@ button {
   50% {
     translate: var(--px2) 0;
   }
-}
-
-/* Bottom-Right Help Button & Popover */
-.hud-help-btn {
-  --fc: var(--gold);
-  pointer-events: auto;
-  position: absolute;
-  right: 16px;
-  bottom: 14px;
-  width: 36px;
-  height: 36px;
-  cursor: pointer;
-  background: var(--bg-1);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 16;
-}
-.hud-help-btn:hover,
-.hud-help-btn.active {
-  --fc: #fff2a6;
-  background: var(--bg-2);
-}
-
-.hud-help-popover {
-  --fc: var(--gold);
-  pointer-events: auto;
-  position: absolute;
-  right: 16px;
-  bottom: 62px;
-  width: 400px;
-  max-width: calc(100vw - 32px);
-  padding: 12px;
-  background: var(--bg-0);
-  font-family: var(--font-small);
-  font-size: var(--f8);
-  line-height: 1.75;
-  color: #c8def2;
-  z-index: 16;
 }
 
 .help-title {
@@ -1587,13 +1463,6 @@ button {
     display: none;
   }
   /* Bigger thumb targets. */
-  .hud-help-btn {
-    width: 44px;
-    height: 44px;
-  }
-  .hud-help-popover {
-    bottom: 70px;
-  }
   .hud-launch-btn {
     padding: 12px 14px;
   }
@@ -1609,36 +1478,6 @@ button {
 /* -------------------------------------------------------------- small screens */
 
 @media (max-width: 700px), (max-height: 500px) {
-  .hud-bar {
-    top: 6px;
-  }
-  .hud-item {
-    min-width: 0;
-    padding: 4px 6px;
-    gap: 2px;
-  }
-  .hud-stats {
-    display: none;
-  }
-  .growth-meter {
-    bottom: 8px;
-    width: min(440px, calc(100% - 140px));
-    padding: 6px 8px;
-  }
-  .gm-title {
-    display: none;
-  }
-  .hud-help-btn {
-    right: 10px;
-    bottom: 8px;
-  }
-  .hud-help-popover {
-    right: 10px;
-    bottom: 64px;
-    max-width: calc(100% - 20px);
-    max-height: calc(100% - 140px);
-    overflow-y: auto;
-  }
   .hud-launch-btn {
     right: 10px;
   }
@@ -1681,14 +1520,7 @@ button {
   }
 }
 
-/* Short landscape phones: the HUD bar sits in one tight row. */
 @media (max-height: 500px) {
-  .hud-label {
-    font-size: var(--f8);
-  }
-  .hud-value {
-    font-size: var(--f8);
-  }
   .hud-touch {
     gap: 8px;
   }
@@ -2519,18 +2351,21 @@ button {
 .hud-top-stack {
   position: absolute;
   top: 12px;
-  left: 8px;
-  right: 8px;
+  left: 12px;
+  right: 12px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   pointer-events: none;
 }
-.hud-top-stack > .hud-bar { position: static; margin: 0 auto; max-width: 100%; }
-.hud-top-stack > .deployment-guide { position: static; align-self: flex-start; margin-left: 4px; max-width: calc(100% - 4px); }
+.hud-top-stack > .deployment-guide { position: static; align-self: flex-start; max-width: 100%; }
 @media (max-width: 700px), (max-height: 500px) {
-  .hud-top-stack { top: 6px; }
+  .hud-top-stack { top: 6px; left: 6px; right: 6px; }
+}
+/* Short landscape: the deployment legend sits beside the panel, not under it. */
+@media (max-height: 500px) {
+  .hud-top-stack { flex-direction: row; align-items: flex-start; }
 }
 /* Use landscape width for the explanation instead of shrinking the survey. */
 @media (max-height: 500px) and (min-width: 600px) {
@@ -2571,4 +2406,186 @@ button {
 }
 .labmap-tile.conquered[data-deployment="available"] .labmap-deploy-overlay {
   box-shadow: inset 0 -3px 0 #79dfd2;
+}
+
+/* ------------------------------------------------------------- Helmet HUD panel
+ * One readout in the top-left corner, styled as a soldier's visor display:
+ * a see-through smoked plate, hairline teal rules, corner brackets and faint
+ * scanlines. Kept matte (no glow) so it never outshines muzzle flashes. */
+.hud-panel {
+  --hud: #79bcc6;
+  --hud-dim: #2e5058;
+  --hud-text: #cfe6ea;
+  position: relative;
+  width: 232px;
+  padding: 0 8px 7px;
+  background:
+    repeating-linear-gradient(180deg, rgba(121, 188, 198, 0.045) 0 1px, transparent 1px 3px),
+    rgba(4, 9, 13, 0.62);
+  border-left: var(--px1) solid var(--hud-dim);
+  /* Clipped visor corner, bottom right. */
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+  pointer-events: none;
+  font-family: var(--font-small);
+  font-size: var(--f8);
+  color: var(--hud-text);
+}
+/* Corner brackets: top-left and bottom-left. */
+.hud-panel::before,
+.hud-panel::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  border-left: var(--px2) solid var(--hud);
+  pointer-events: none;
+}
+.hud-panel::before { top: 0; border-top: var(--px2) solid var(--hud); }
+.hud-panel::after { bottom: 0; border-bottom: var(--px2) solid var(--hud); }
+
+.hp-head {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: calc(100% + 16px);
+  margin: 0 -8px 5px;
+  padding: 6px 8px 5px;
+  background: transparent;
+  border-bottom: var(--px1) solid var(--hud-dim);
+  color: var(--hud-text);
+  text-align: left;
+}
+.hp-head:hover { background: rgba(121, 188, 198, 0.06); }
+.hp-head:focus-visible { outline: var(--px1) solid var(--hud); outline-offset: -2px; }
+.hp-sig {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  background: var(--hud);
+  animation: hpBlink 1.6s steps(1) infinite;
+}
+@keyframes hpBlink { 50% { background: var(--hud-dim); } }
+.hp-head-fields {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.hp-hv { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.hp-hv .hud-label { display: flex; opacity: 0.8; }
+.hp-hv .hud-value { font-family: var(--font-small); font-size: var(--f8); color: #e8f6f8; }
+.hp-hv.hud-area .hud-value { color: var(--hud); letter-spacing: 1px; }
+.hp-caret {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid var(--hud);
+}
+.hud-panel.collapsed .hp-caret { border-top: none; border-bottom: 4px solid var(--hud-dim); }
+
+/* Counters: label left, value right, two to a row. */
+.hp-res {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+}
+.hp-res .hud-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.hp-res .hud-label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: #6d8c93;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.hp-res .hud-label .px { --px: 1px !important; }
+.hp-res .hud-value { color: var(--hud-text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hp-res .hud-soldiers,
+.hp-res .hud-milestone { grid-column: 1 / -1; }
+.hp-res .hud-currency .hud-value,
+.hp-res .hud-bank .hud-value { color: #e2c463; }
+.hp-res .hud-crystals .hud-value { color: #e08a45; }
+.hp-res .hud-greenCrystals .hud-value { color: #7ed08f; }
+.hp-res .hud-biomass .hud-value { color: #8fcf9e; }
+.hp-res .hud-essence .hud-value { color: #c99be0; }
+
+/* Squad stats: three compact columns under a hairline rule. */
+.hud-stats {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: space-between;
+  gap: 3px 8px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: var(--px1) dashed var(--hud-dim);
+  color: var(--hud-text);
+  white-space: nowrap;
+}
+.hud-stats:empty { display: none; }
+.hud-stats b { color: #6d8c93; margin-right: 3px; }
+.hud-stats .hp-wide { grid-column: 1 / -1; }
+.hud-stats .hp-nade { color: #e0954a; }
+.hud-stats .hp-turret { color: #6fc0d6; }
+.hud-panel.collapsed .hud-stats { display: none; }
+
+/* The Blight meter becomes the panel's bottom strip. */
+.hud-panel .growth-meter {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: var(--px1) solid var(--hud-dim);
+  box-shadow: none;
+  background: none;
+}
+.hud-panel .gm-header { margin-bottom: 4px; gap: 6px; }
+.hud-panel .gm-title { gap: 4px; font-size: var(--f8); }
+.hud-panel .gm-stage { padding: 1px 3px; }
+.hud-panel .gm-track { height: 6px; }
+.hud-panel .gm-fill { background: repeating-linear-gradient(90deg, var(--gm) 0 5px, transparent 5px 6px); }
+/* Overdrive keeps its surge, without the outer glow. */
+.hud-panel .growth-meter.stage-overdrive .gm-track { box-shadow: 0 0 0 var(--px1) var(--gm); }
+
+/* Help text inside Settings > Help. */
+.settings-help {
+  font-family: var(--font-small);
+  font-size: var(--f8);
+  line-height: 1.75;
+  color: #c8def2;
+  text-align: left;
+}
+.settings-tabs { flex-wrap: wrap; }
+
+@media (max-width: 700px), (max-height: 500px) {
+  .hud-panel { width: 196px; padding: 0 6px 5px; }
+  .hp-head { width: calc(100% + 12px); margin: 0 -6px 4px; padding: 5px 6px 4px; }
+  .hp-res { gap: 3px 8px; }
+  .hud-panel .gm-word { display: none; }
+  .hud-stats { grid-template-columns: repeat(2, auto); }
+  .settings-help { max-height: 52vh; overflow-y: auto; }
+}
+/* With the stat bar gone, the tactical toggles take the top-right corner and
+   the dev readout takes the bottom-left one. */
+.hud-tactical-bar { top: 12px; }
+.debug-panel { top: auto; bottom: 14px; }
+/* Keep every counter row the same height whatever its icon. */
+.hp-res .hud-label .exotic-matter-icon { --exotic-px: 0.5px !important; }
+/* Stage reads as outlined visor text, not a lit chip. */
+.hud-panel .gm-stage { color: var(--gm); background: none; box-shadow: inset 0 0 0 var(--px1) var(--gm); }
+.hud-panel .gm-rate { color: var(--hud-text); }
+.hud-panel .gm-title { color: #6d8c93; }
+/* Short landscape: touch buttons drop to the bottom-left, clear of the panel. */
+@media (max-height: 500px) {
+  .hud-touch { top: auto; bottom: 12px; margin: 0; }
 }

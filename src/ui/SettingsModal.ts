@@ -2,9 +2,10 @@ import { RENDER_QUALITIES, type RenderQuality } from "../rendering/RenderScale";
 import { formatSpeedrunTime } from "../core/SpeedrunTimer";
 import type { Game } from "../Game";
 import { MUZZLE_FLASH_LEVELS, SAVE_SLOTS_COUNT, type MuzzleFlashLevel } from "../progression/SaveManager";
+import { helpHtml, helpStatus } from "./helpContent";
 import type { LightQuality } from "../systems/LightingSystem";
 
-export type SettingsTab = "gameplay" | "sound" | "visuals" | "dev";
+export type SettingsTab = "gameplay" | "sound" | "visuals" | "help" | "dev";
 
 const FLASH_LABELS: Record<MuzzleFlashLevel, string> = {
   brightest: "BRIGHTEST",
@@ -40,6 +41,7 @@ export class SettingsModal {
         <button class="settings-tab" data-tab="gameplay">GAMEPLAY</button>
         <button class="settings-tab" data-tab="sound">SOUND</button>
         <button class="settings-tab" data-tab="visuals">VISUALS</button>
+        <button class="settings-tab" data-tab="help">HELP</button>
         <button class="settings-tab" data-tab="dev">DEV</button>
       </div>
       <div class="settings-body"></div>
@@ -207,6 +209,9 @@ export class SettingsModal {
       slider.addEventListener("change", () => {
         this.game.audio.playPickup();
       });
+    } else if (this.activeTab === "help") {
+      // From the pause menu, show what the player can do right now; the main menu has no run.
+      body.innerHTML = `<div class="settings-help">${helpHtml(this.showProfileSettings ? "" : helpStatus(this.game))}</div>`;
     } else if (this.activeTab === "dev") {
       body.innerHTML = `
         <div class="set-row"><div class="set-info"><div class="set-label">DEV MODE</div>
