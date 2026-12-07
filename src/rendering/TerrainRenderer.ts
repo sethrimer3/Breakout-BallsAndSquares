@@ -21,6 +21,7 @@ import { roomLightPosition, LIGHT_KIND, MAT, SUB, type PixelWorld, type RoomLigh
 import { TerrainChunks, type ChunkBounds } from "../world/TerrainChunks";
 
 type RGB = readonly [number, number, number];
+interface CellBounds { x0: number; y0: number; x1: number; y1: number }
 
 function lateBlendedTier(frame: LabFrame, cx: number, cy: number): number {
   if (frame.def.id !== 3) return frame.def.tierBase + 1;
@@ -209,6 +210,9 @@ export class TerrainRenderer {
   private glowChunks: Uint8Array;
   private image: ImageData;
   private scratch: number[] = [];
+  /** Old-coordinate artwork that must be repainted before it appears on screen. */
+  private readonly rebasedChunks: Uint8Array;
+  private rebasedCount = 0;
   private col: [number, number, number] = [0, 0, 0];
   private shaded: [number, number, number] = [0, 0, 0];
   rebuiltLastFrame = 0;
@@ -270,6 +274,7 @@ export class TerrainRenderer {
     this.paintRegions = new ChunkRegions(chunkSize, chunkSize, this.chunks.paintTileSize);
     this.floorRegions = new FloorRegions(world.width, world.height);
     const n = this.chunks.cols * this.chunks.rows;
+    this.rebasedChunks = new Uint8Array(n);
     this.opacityChunkRevisions = new Uint32Array(n);
     this.opacityTileCols = Math.ceil(chunkSize / this.opacityTileSize);
     this.opacityTiles = new Uint32Array(n * this.opacityTileCols ** 2);
@@ -335,6 +340,40 @@ export class TerrainRenderer {
     this.buildGlow();
     this.buildFloor();
     this.collectLights();
+  }
+
+  /** The streamed strip moved. Static boundary artwork stays in place. */
+  onInfiltrateRebase(axis: "x" | "y", c0: number, c1: number): void {
+    const { width, height } = this.world;
+    const cells: CellBounds = axis === "x"
+      ? { x0: 0, y0: c0, x1: width - 1, y1: c1 }
+      : { x0: c0, y0: 0, x1: c1, y1: height - 1 };
+    // Fine relief and outlines also read one cell across the strip boundary.
+    const region = this.chunkBounds(cells.x0 - 1, cells.y0 - 1, cells.x1 + 1, cells.y1 + 1);
+    this.chunks.markRegion(region);
+    for (let y = region.y0; y <= region.y1; y++) for (let x = region.x0; x <= region.x1; x++) {
+      const k = y * this.chunks.cols + x;
+      if (!this.rebasedChunks[k]) {
+        this.rebasedChunks[k] = 1;
+        this.rebasedCount++;
+      }
+    }
+    this.floorRegions.mark(cells.x0, cells.y0, cells.x1, cells.y1);
+    this.buildGlow(cells);
+    this.collectLights(cells);
+  }
+
+  private hasRebasedChunks(region: ChunkBounds): boolean {
+    if (!this.rebasedCount) return false;
+    const cols = this.chunks.cols;
+    for (let y = region.y0; y <= region.y1; y++) for (let x = region.x0; x <= region.x1; x++) {
+      if (this.rebasedChunks[y * cols + x]) return true;
+    }
+    return false;
+  }
+
+  private fullBounds(): CellBounds {
+    return { x0: 0, y0: 0, x1: this.world.width - 1, y1: this.world.height - 1 };
   }
 
   /** Paint every lab floor. */
@@ -485,7 +524,13 @@ export class TerrainRenderer {
   }
 
   drawFloor(ctx: CanvasRenderingContext2D, cam: CameraSystem): void {
-    this.flushFloor(this.visibleChunkBounds(cam));
+    const region = this.visibleChunkBounds(cam);
+    this.flushFloor(region);
+    // Also cover direct draws such as the main-menu backdrop.
+    if (this.hasRebasedChunks(region)) {
+      this.chunks.take(Infinity, this.scratch, region);
+      for (const k of this.scratch) this.buildChunk(k);
+    }
     ctx.imageSmoothingEnabled = false;
     const transform = ctx.getTransform();
     // Main gameplay and the menu use an origin-aligned, uniform device scale.
@@ -666,12 +711,15 @@ export class TerrainRenderer {
     ctx.restore();
   }
 
-  private collectLights(): void {
-    const { subKind, subHealth } = this.world;
+  private collectLights(bounds = this.fullBounds()): void {
+    const { subKind, subHealth, subWidth } = this.world;
     const found: number[] = [];
-    for (let si = 0; si < subKind.length; si++) {
-      const k = subKind[si];
-      if (subHealth[si] > 0 && (k === SUB.led || k === SUB.core)) found.push(si);
+    const { x0, x1, y0, y1 } = bounds;
+    for (let y = 2 * y0; y <= 2 * y1 + 1; y++) {
+      for (let si = y * subWidth + 2 * x0; si <= y * subWidth + 2 * x1 + 1; si++) {
+        const k = subKind[si];
+        if (subHealth[si] > 0 && (k === SUB.led || k === SUB.core)) found.push(si);
+      }
     }
     this.lights = Int32Array.from(found);
     this.lightIndex = new SortedGridIndex(this.lights, this.world.subWidth, this.world.subHeight);
@@ -754,47 +802,46 @@ export class TerrainRenderer {
     ctx.restore();
   }
 
-  private buildGlow(): void {
+  private buildGlow(bounds = this.fullBounds()): void {
     const { world } = this;
+    const { x0, y0, x1, y1 } = bounds;
+    const width = x1 - x0 + 1;
     const g = this.glowCanvas.getContext("2d")!;
-    const image = g.createImageData(world.width, world.height);
-    this.glowMask.fill(0);
+    const image = g.createImageData(width, y1 - y0 + 1);
     this.glowChunks.fill(0);
     const cs = this.chunks.chunkSize;
     const cols = this.chunks.cols;
     const W = world.width;
-    const markGlowChunk = (i: number): void => {
-      const cx = i % W;
-      const cy = (i - cx) / W;
-      this.glowChunks[Math.floor(cy / cs) * cols + Math.floor(cx / cs)] = 1;
-    };
-    for (let i = 0; i < world.decor.length; i++) {
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = y * W + x;
+      let color: RGB;
+      let strength: number;
       if (world.health[i] === 0) {
-        // Half-size screens and status LEDs cast a soft monitor glow over their cell.
+        // Fine subcell screens and cores cast a soft monitor glow over the cell.
         const sc = this.screenIn(i);
-        if (sc >= 0) {
-          const c = sc < 4 ? COLORS.labScreen[sc] : COLORS.labCore[sc - 4];
-          const p = i * 4;
-          image.data[p] = c[0] * 0.4;
-          image.data[p + 1] = c[1] * 0.4;
-          image.data[p + 2] = c[2] * 0.4;
-          image.data[p + 3] = 255;
-          this.glowMask[i] = 1;
-          markGlowChunk(i);
+        if (sc < 0) {
+          this.glowMask[i] = 0;
+          continue;
         }
-        continue;
+        color = sc < 4 ? COLORS.labScreen[sc] : COLORS.labCore[sc - 4];
+        strength = 0.4;
+      } else {
+        color = COLORS.labGlow[world.decor[i]];
+        if (!color[0] && !color[1] && !color[2]) {
+          this.glowMask[i] = 0;
+          continue;
+        }
+        strength = 1;
       }
-      const c = COLORS.labGlow[world.decor[i]];
-      if ((c[0] === 0 && c[1] === 0 && c[2] === 0) || world.health[i] === 0) continue;
-      const p = i * 4;
-      image.data[p] = c[0];
-      image.data[p + 1] = c[1];
-      image.data[p + 2] = c[2];
+      const p = ((y - y0) * width + x - x0) * 4;
+      image.data[p] = color[0] * strength;
+      image.data[p + 1] = color[1] * strength;
+      image.data[p + 2] = color[2] * strength;
       image.data[p + 3] = 255;
       this.glowMask[i] = 1;
-      markGlowChunk(i);
+      this.glowChunks[Math.floor(y / cs) * cols + Math.floor(x / cs)] = 1;
     }
-    g.putImageData(image, 0, 0);
+    g.putImageData(image, x0, y0);
   }
 
   /** Screen color index of the first live screen sub-pixel in cell `i` (4+ for a machine core), or -1. */
@@ -874,6 +921,10 @@ export class TerrainRenderer {
   }
 
   private buildChunk(k: number): void {
+    if (this.rebasedChunks[k]) {
+      this.rebasedChunks[k] = 0;
+      this.rebasedCount--;
+    }
     this.renderRevision++;
     if (this.chunks.opacityDirty[k]) {
       this.opacityChunkRevisions[k] = ++this.opacityRevision;
@@ -1609,7 +1660,8 @@ export class TerrainRenderer {
   update(cam?: CameraSystem): void {
     const region = cam && this.visibleChunkBounds(cam);
     this.flushFloor(region);
-    const budget = this.coarsePointer?.matches ? Math.min(8, TERRAIN.chunkRebuildBudget) : TERRAIN.chunkRebuildBudget;
+    const budget = region && this.hasRebasedChunks(region) ? Infinity
+      : this.coarsePointer?.matches ? Math.min(8, TERRAIN.chunkRebuildBudget) : TERRAIN.chunkRebuildBudget;
     this.visiblePendingLastFrame = this.chunks.take(budget, this.scratch, region);
     this.rebuiltLastFrame = this.scratch.length;
     for (const k of this.scratch) this.buildChunk(k);

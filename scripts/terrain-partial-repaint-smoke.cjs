@@ -7,8 +7,8 @@ let pw; try { pw = require('playwright'); } catch { pw = require('/opt/codex/cua
     const page = await browser.newPage();
     await page.goto('http://localhost:5173');
     const result = await page.evaluate(async () => {
-      const [{TerrainRenderer}, {PixelWorld, MAT, SUB}, {CameraSystem}] = await Promise.all([
-        import('/src/rendering/TerrainRenderer.ts'), import('/src/world/PixelWorld.ts'), import('/src/systems/CameraSystem.ts'),
+      const [{TerrainRenderer}, {PixelWorld, MAT, SUB}, {CameraSystem}, {InfiltrateWorld}] = await Promise.all([
+        import('/src/rendering/TerrainRenderer.ts'), import('/src/world/PixelWorld.ts'), import('/src/systems/CameraSystem.ts'), import('/src/world/InfiltrateWorld.ts'),
       ]);
       // Non-multiple dimensions also exercise padded pixels in the final chunks.
       const w = new PixelWorld({width:65,height:67,cellSize:8,roomSize:4});
@@ -149,8 +149,49 @@ let pw; try { pw = require('playwright'); } catch { pw = require('/opt/codex/cua
         r.drawRegion(c.getContext('2d'), 60, 61, 6, 6);
       }
       same(...canvases, 'off-screen thumbnail');
-      const viewportComparisons = comparisons - beforeViewportChecks;
-      return {comparisons,viewportComparisons,changedChannels:0,hpClassificationQueries,sparseRegionCalls:regionCalls,emptyClassificationReleased:true};
+      const beforeRebaseChecks = comparisons;
+      for (const axis of ['x', 'y']) {
+        const strip = new PixelWorld({width:164,height:164,cellSize:8,roomSize:10});
+        const inf = new InfiltrateWorld(strip, axis, 35);
+        inf.reset();
+        const [pending, full] = [new TerrainRenderer(strip,32), new TerrainRenderer(strip,32)];
+        pending.rebuildAll();
+        full.rebuildAll();
+        inf.rebase(43); // Unaligned to the chunk and texture grids.
+        pending.onInfiltrateRebase(axis, inf.c0, inf.c1);
+        full.rebuildAll();
+        const view = new CameraSystem(strip);
+        view.viewW = 253; view.viewH = 219; view.zoom = 1.13;
+        // Include a normal frame, a direct backdrop draw, and an edit before it enters view.
+        for (const [along, update] of [[40, true], [98, false], [131, true]]) {
+          const cross = inf.c0 + 7;
+          view.x = (inf.cx(along, cross) + 0.23) * strip.cellSize;
+          view.y = (inf.cy(along, cross) + 0.61) * strip.cellSize;
+          if (along === 131) {
+            strip.setCell(inf.cx(along, cross), inf.cy(along, cross), 17, 'grown');
+            full.rebuildAll();
+          }
+          if (update) pending.update(view);
+          if (along === 40 && !pending.chunks.pending) throw Error('Rebase eagerly repainted every chunk');
+          for (const [j, r] of [pending, full].entries()) {
+            const c = canvases[j];
+            c.width = view.viewW * 2; c.height = view.viewH * 2;
+            const ctx = c.getContext('2d');
+            ctx.setTransform(2,0,0,2,0,0);
+            r.drawFloor(ctx, view);
+            r.draw(ctx, view);
+            r.drawLabGlow(ctx, view, 1);
+            r.drawLabLights(ctx, view, 1, true);
+            r.drawSurfaceOutlines(ctx, view);
+            r.drawBlightThroughFog(ctx, view);
+            r.drawBlightEdges(ctx, view, 3.25);
+          }
+          same(...canvases, 'shifted strip ' + axis + ' at ' + along);
+        }
+      }
+      const viewportComparisons = beforeRebaseChecks - beforeViewportChecks;
+      const rebaseComparisons = comparisons - beforeRebaseChecks;
+      return {comparisons,viewportComparisons,rebaseComparisons,changedChannels:0,hpClassificationQueries,sparseRegionCalls:regionCalls,emptyClassificationReleased:true};
     });
     console.log(JSON.stringify(result));
     fs.writeFileSync(process.env.BREACH_REPORT||'/tmp/terrain-partial-repaint-regressions.json',JSON.stringify(result,null,2));

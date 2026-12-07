@@ -1000,7 +1000,7 @@ export class Game {
     this.fire.clear();
     this.casings.clear();
     this.subPixels.clear();
-    this.terrain.rebuildAll();
+    this.terrain.onInfiltrateRebase(inf.axis, inf.c0, inf.c1);
   }
 
   /** Fit the corridor across the screen and keep the squad a third of the way in. */

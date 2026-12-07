@@ -153,3 +153,22 @@ it('keeps off-screen edits queued and prioritizes visible chunks in their origin
   chunks.take(24, batch);
   expect(batch).toEqual([1]);
 });
+
+it('invalidates whole chunks in a shifted strip while preserving other pending edits', () => {
+  const { chunks } = fixture();
+  chunks.markCell(1, 1);
+  chunks.markCell(9, 9);
+  const stride = chunks.paintTileCols ** 2;
+  const strip = { x0: 2, y0: 0, x1: 2, y1: 3 };
+  chunks.markRegion(strip);
+  chunks.markRegion(strip);
+  const taken: number[] = [];
+  const viewport = { x0: 2, y0: 1, x1: 2, y1: 2 };
+  expect(chunks.take(Infinity, taken, viewport)).toBe(0);
+  expect(taken).toEqual([10, 6]);
+  expect(chunks.paintTiles.slice(10 * stride, 11 * stride).every(Boolean)).toBe(true);
+  expect(chunks.pending).toBe(3);
+  chunks.take(Infinity, taken);
+  expect(taken).toEqual([0, 2, 14]);
+  expect(chunks.paintTiles.slice(0, stride).filter(Boolean)).toHaveLength(4);
+});

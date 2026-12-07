@@ -48,9 +48,7 @@ export class TerrainChunks {
       else {
         // Edge masks still need all eight coarse neighbors. Albedo relief only
         // reads face-sharing fine cells: the parent and at most two neighbors.
-        for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
-          this.markChunkAt(x, y, geometry, opacity, false);
-        }
+        this.markAround(cx, cy, geometry, opacity, false);
         this.markChunkAt(cx, cy, false, false);
         if (geometry) {
           this.markChunkAt(cx + (sx % 2 ? 1 : -1), cy, false, false);
@@ -62,41 +60,73 @@ export class TerrainChunks {
 
   markAll(): void {
     this.queue.length = 0;
-    this.paintTiles.fill(1);
-    for (let i = 0; i < this.dirty.length; i++) {
+    this.dirty.fill(0);
+    this.markRegion({ x0: 0, y0: 0, x1: this.cols - 1, y1: this.rows - 1 });
+  }
+
+  /** Invalidate complete chunks after bulk writes that bypass cell listeners. */
+  markRegion(region: ChunkBounds): void {
+    const tileCount = this.paintTileCols ** 2;
+    for (let y = region.y0; y <= region.y1; y++) for (let x = region.x0; x <= region.x1; x++) {
+      const i = y * this.cols + x;
+      this.paintTiles.fill(1, i * tileCount, (i + 1) * tileCount);
+      if (!this.dirty[i]) this.queue.push(i);
       this.dirty[i] = this.geometryDirty[i] = this.opacityDirty[i] = 1;
       this.x0[i] = this.y0[i] = 0;
       this.x1[i] = this.y1[i] = this.chunkSize - 1;
-      this.queue.push(i);
     }
   }
 
   /** Edge masks read all eight neighbors, including across diagonal chunk boundaries. */
   markCell(cx: number, cy: number, geometry = true, opacity = geometry): void {
-    for (let y = cy - 1; y <= cy + 1; y++) {
-      for (let x = cx - 1; x <= cx + 1; x++) this.markChunkAt(x, y, geometry, opacity);
+    this.markAround(cx, cy, geometry, opacity, true);
+  }
+
+  /** Merge the edit's 3×3 footprint once per intersecting chunk. */
+  private markAround(cx: number, cy: number, geometry: boolean, opacity: boolean, paint: boolean): void {
+    const size = this.chunkSize;
+    const x0 = Math.max(0, cx - 1), y0 = Math.max(0, cy - 1);
+    const x1 = cx + 1, y1 = cy + 1;
+    const left = Math.floor(x0 / size), right = Math.min(this.cols - 1, Math.floor(x1 / size));
+    const top = Math.floor(y0 / size), bottom = Math.min(this.rows - 1, Math.floor(y1 / size));
+    for (let ky = top; ky <= bottom; ky++) {
+      const localY0 = Math.max(0, y0 - ky * size), localY1 = Math.min(size - 1, y1 - ky * size);
+      for (let kx = left; kx <= right; kx++) {
+        this.markBounds(ky * this.cols + kx, Math.max(0, x0 - kx * size), localY0,
+          Math.min(size - 1, x1 - kx * size), localY1, geometry, opacity, paint);
+      }
     }
   }
 
-  private markChunkAt(cx: number, cy: number, geometry: boolean, opacity: boolean, paint = true): void {
+  private markChunkAt(cx: number, cy: number, geometry: boolean, opacity: boolean): void {
     if (cx < 0 || cy < 0) return;
     const kx = Math.floor(cx / this.chunkSize);
     const ky = Math.floor(cy / this.chunkSize);
     if (kx >= this.cols || ky >= this.rows) return;
-    const k = ky * this.cols + kx;
+    const x = cx - kx * this.chunkSize, y = cy - ky * this.chunkSize;
+    this.markBounds(ky * this.cols + kx, x, y, x, y, geometry, opacity, true);
+  }
+
+  private markBounds(k: number, x0: number, y0: number, x1: number, y1: number,
+    geometry: boolean, opacity: boolean, paint: boolean): void {
     if (geometry) this.geometryDirty[k] = 1;
     if (opacity) this.opacityDirty[k] = 1;
-    const x = cx - kx * this.chunkSize, y = cy - ky * this.chunkSize;
-    const tiles = this.paintTileCols;
-    if (paint) this.paintTiles[k * tiles * tiles + Math.floor(y / this.paintTileSize) * tiles + Math.floor(x / this.paintTileSize)] = 1;
+    if (paint) {
+      const tiles = this.paintTileCols, size = this.paintTileSize;
+      const west = Math.floor(x0 / size), east = Math.floor(x1 / size);
+      const offset = k * tiles * tiles;
+      for (let y = Math.floor(y0 / size); y <= Math.floor(y1 / size); y++) {
+        for (let x = west; x <= east; x++) this.paintTiles[offset + y * tiles + x] = 1;
+      }
+    }
     if (this.dirty[k]) {
-      this.x0[k] = Math.min(this.x0[k], x);
-      this.y0[k] = Math.min(this.y0[k], y);
-      this.x1[k] = Math.max(this.x1[k], x);
-      this.y1[k] = Math.max(this.y1[k], y);
+      this.x0[k] = Math.min(this.x0[k], x0);
+      this.y0[k] = Math.min(this.y0[k], y0);
+      this.x1[k] = Math.max(this.x1[k], x1);
+      this.y1[k] = Math.max(this.y1[k], y1);
     } else {
-      this.x0[k] = this.x1[k] = x;
-      this.y0[k] = this.y1[k] = y;
+      this.x0[k] = x0; this.x1[k] = x1;
+      this.y0[k] = y0; this.y1[k] = y1;
       this.dirty[k] = 1;
       this.queue.push(k);
     }
