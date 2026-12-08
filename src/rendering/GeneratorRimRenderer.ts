@@ -71,15 +71,53 @@ function drawRim(
   const to = core.convertTo !== undefined ? generatorColors(core.convertTo) : from;
   const progress = conversionProgress(core);
   const head = core.convertTo !== undefined ? Math.floor(progress * rim.length) : -1;
-  const put = (x: number, y: number, c: string): void => {
-    ctx.fillStyle = c;
-    ctx.fillRect(Math.floor(cam.worldToScreenX(x0 + x)), Math.floor(cam.worldToScreenY(y0 + y)), px, px);
-  };
+  const camX = cam.x, camY = cam.y, z = cam.zoom, halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
+  const sx = (dx: number): number => Math.floor((x0 + dx - camX) * z + halfW);
+  const sy = (dy: number): number => Math.floor((y0 + dy - camY) * z + halfH);
   // A slow shimmer runs round the rim so it reads as living, not painted on.
   const shimmer = Math.floor((time * 6 + core.id * 5) % rim.length);
+
+  if (head < 0) {
+    // Steady (non-converting) generator: batch the outer outline and rim into 4 bars each.
+    const left = sx(0), right = sx(n - 1);
+    const top = sy(0), bottom = sy(n - 1);
+    const spanW = right - left + px;
+    const spanH = bottom - top + px;
+    ctx.fillStyle = from[0];
+    ctx.fillRect(left, sy(-1), spanW, px);
+    ctx.fillRect(left, sy(n), spanW, px);
+    ctx.fillRect(sx(-1), top, px, spanH);
+    ctx.fillRect(sx(n), top, px, spanH);
+
+    ctx.fillStyle = from[1];
+    ctx.fillRect(left, top, spanW, px);
+    ctx.fillRect(left, bottom, spanW, px);
+    ctx.fillRect(left, top, px, spanH);
+    ctx.fillRect(right, top, px, spanH);
+
+    ctx.fillStyle = from[2];
+    const s0 = Math.max(0, shimmer - 1);
+    const s1 = Math.min(rim.length - 1, shimmer + 1);
+    for (let k = s0; k <= s1; k++) {
+      const [rx, ry] = rim[k];
+      ctx.fillRect(sx(rx), sy(ry), px, px);
+    }
+    const count = studs(level);
+    const gap = n >= 12 ? 3 : 2;
+    const start = Math.floor((n - (count - 1) * gap) / 2);
+    const studY = sy(1);
+    for (let s = 0; s < count; s++) ctx.fillRect(sx(start + s * gap), studY, px, px);
+    return;
+  }
+
+  let lastFill = "";
+  const put = (x: number, y: number, c: string): void => {
+    if (c !== lastFill) { ctx.fillStyle = c; lastFill = c; }
+    ctx.fillRect(sx(x), sy(y), px, px);
+  };
   for (let k = 0; k < rim.length; k++) {
     const [x, y] = rim[k];
-    const conv = head >= 0 && k < head;
+    const conv = k < head;
     const pal = conv ? to : from;
     let c = pal[1];
     if (k === head || k === head - 1) c = "#ffffff";
@@ -92,7 +130,7 @@ function drawRim(
     if (x === n - 1) put(n, y, pal[0]);
   }
   // Tier studs, inset along the top edge.
-  const settled = core.convertTo !== undefined && progress >= 0.5 ? core.convertTo : level;
+  const settled = progress >= 0.5 ? core.convertTo! : level;
   const pal = settled === level ? from : to;
   const count = studs(settled);
   const gap = n >= 12 ? 3 : 2;

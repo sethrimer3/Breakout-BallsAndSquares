@@ -66,19 +66,30 @@ export class ParticleSystem {
   }
 
   update(dt: number): void {
+    const { x, y, vx, vy, life, size, drag, kind } = this;
+    const smokeGrow = dt * 6;
+    let lastDrag = NaN;
+    let lastFactor = 1;
     let i = 0;
     while (i < this.count) {
-      this.life[i] -= dt;
-      if (this.life[i] <= 0) {
+      const rem = life[i] - dt;
+      if (rem <= 0) {
         this.removeAt(i);
         continue;
       }
-      const d = Math.exp(-this.drag[i] * dt);
-      this.vx[i] *= d;
-      this.vy[i] *= d;
-      this.x[i] += this.vx[i] * dt;
-      this.y[i] += this.vy[i] * dt;
-      if (this.kind[i] === PKind.Smoke) this.size[i] += dt * 6;
+      life[i] = rem;
+      const dr = drag[i];
+      if (dr !== lastDrag) {
+        lastDrag = dr;
+        lastFactor = Math.exp(-dr * dt);
+      }
+      const nvx = vx[i] * lastFactor;
+      const nvy = vy[i] * lastFactor;
+      vx[i] = nvx;
+      vy[i] = nvy;
+      x[i] += nvx * dt;
+      y[i] += nvy * dt;
+      if (kind[i] === PKind.Smoke) size[i] += smokeGrow;
       i++;
     }
   }

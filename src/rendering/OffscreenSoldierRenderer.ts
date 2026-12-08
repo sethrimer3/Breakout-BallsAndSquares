@@ -12,6 +12,7 @@ export class OffscreenSoldierRenderer {
   private readonly pool: Marker[]=[];
   private readonly active: Marker[]=[];
   private readonly arrows: HTMLCanvasElement[]=[];
+  private readonly bounds={left:0,top:0,right:0,bottom:0};
 
   draw(ctx: CanvasRenderingContext2D, game: Game, symbioteFrame = 0): void {
     if(game.soldiers.length===0){
@@ -19,19 +20,27 @@ export class OffscreenSoldierRenderer {
       return;
     }
     const cam=game.camera,w=cam.viewW,h=cam.viewH;
+    const camX=cam.x,camY=cam.y,zoom=cam.zoom,halfW=w*0.5,halfH=h*0.5;
+    // Any soldier whose center is well inside the viewport is guaranteed onscreen;
+    // skip sprite lookup & bounds check for them.
+    const innerPad=32*ART_PIXEL*zoom;
     const padding=Math.min(20,w/4,h/4),hud=game.hud.soldierIndicatorLayout;
-    const top=Math.min(Math.max(padding,hud.top),h/2-1);
-    const bottom=Math.max(Math.min(h-padding,hud.bottom),h/2+1);
-    const bounds={left:Math.min(Math.max(padding,hud.left),w/2-1),top,right:Math.max(Math.min(w-padding,hud.right),w/2+1),bottom};
+    const bounds=this.bounds;
+    bounds.left=Math.min(Math.max(padding,hud.left),w/2-1);
+    bounds.top=Math.min(Math.max(padding,hud.top),h/2-1);
+    bounds.right=Math.max(Math.min(w-padding,hud.right),w/2+1);
+    bounds.bottom=Math.max(Math.min(h-padding,hud.bottom),h/2+1);
     this.active.length=0;
     for(const s of game.soldiers){
       if(!s.alive)continue;
+      const sx=(s.x-camX)*zoom+halfW,sy=(s.y-camY)*zoom+halfH;
+      if(sx>=innerPad&&sx<=w-innerPad&&sy>=innerPad&&sy<=h-innerPad)continue;
       const selected=cam.following&&cam.targetId===s.id;
       const sprite=soldierShapeSprite(soldierShapeIndex(s.slotIndex),s.facingAngle,selected,s.symbioteStage,symbioteFrame);
+      const size=Math.max(1,Math.round(sprite.width*ART_PIXEL*zoom));
+      if(soldierPixelsOnscreen(sx,sy,size,w,h,soldierSpriteBounds(sprite)))continue;
       const i=this.active.length;
       const marker=this.pool[i]??(this.pool[i]={x:0,y:0,edge:0,ideal:0,targetX:0,targetY:0,soldier:null,sprite:null});
-      const sx=cam.worldToScreenX(s.x),sy=cam.worldToScreenY(s.y),size=Math.max(1,Math.round(sprite.width*ART_PIXEL*cam.zoom));
-      if(soldierPixelsOnscreen(sx,sy,size,w,h,soldierSpriteBounds(sprite)))continue;
       if(!projectSoldierIndicator(marker,sx,sy,0,w,h,bounds))continue;
       marker.soldier=s;marker.sprite=sprite;this.active.push(marker);
     }
