@@ -1251,8 +1251,8 @@ export class Renderer {
     let remaining = game.combat.bullets.activeCount;
     if (remaining === 0) return;
     const cam = game.camera;
-    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
-    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH;
     const items = game.combat.bullets.items;
     const px = ART_PIXEL;
     const invPx = 1 / px;
@@ -1266,18 +1266,18 @@ export class Renderer {
       const isSniper = b.style === 2;
       // Flame jets and Circuit Runner have separate renderers.
       if (b.style === 4 || b.circuit) continue;
-      const sx = (b.x - camX) * zoom + halfW;
-      const sy = (b.y - camY) * zoom + halfH;
+      const sx = cam.worldToScreenX(b.x);
+      const sy = cam.worldToScreenY(b.y);
       if (b.shard) {
         // Shuriken shard: a two-pixel steel sliver, bright at the leading point.
         if (sx < -8 || sy < -8 || sx > vw + 8 || sy > vh + 8) continue;
         const hx = Math.floor(b.x * invPx);
         const hy = Math.floor(b.y * invPx);
         ctx.fillStyle = "#7f8d9c";
-        fillArtPixel(ctx, cam, Math.round(hx - b.dx * 1.5), Math.round(hy - b.dy * 1.5), 1);
+        this.fillArtPixel(Math.round(hx - b.dx * 1.5), Math.round(hy - b.dy * 1.5), 1);
         ctx.fillStyle = "#f4f8fb";
         lastFill = "#f4f8fb";
-        fillArtPixel(ctx, cam, hx, hy, 1);
+        this.fillArtPixel(hx, hy, 1);
         continue;
       }
       if (b.style === 3) {
@@ -1290,8 +1290,8 @@ export class Renderer {
       const tLen = Math.min(maxTracer * b.sizeScale, b.traveled);
       const tailWx = b.x - b.dx * tLen;
       const tailWy = b.y - b.dy * tLen;
-      const tailX = (tailWx - camX) * zoom + halfW;
-      const tailY = (tailWy - camY) * zoom + halfH;
+      const tailX = cam.worldToScreenX(tailWx);
+      const tailY = cam.worldToScreenY(tailWy);
       const pad = 3 * px * zoom * b.sizeScale + 2;
       if (Math.max(sx, tailX) < -pad || Math.min(sx, tailX) > vw + pad ||
           Math.max(sy, tailY) < -pad || Math.min(sy, tailY) > vh + pad) continue;
@@ -1317,12 +1317,12 @@ export class Renderer {
       for (let k = 0; k < steps; k += stride) {
         const t = k / steps;
         ctx.globalAlpha = 0.12 + 0.6 * t;
-        fillArtPixel(ctx, cam, Math.round(tx + (hx - tx) * t), Math.round(ty + (hy - ty) * t), b.sizeScale);
+        this.fillArtPixel(Math.round(tx + (hx - tx) * t), Math.round(ty + (hy - ty) * t), b.sizeScale);
       }
       ctx.globalAlpha = 1;
       ctx.fillStyle = "#ffffff";
       lastFill = "#ffffff";
-      fillArtPixel(ctx, cam, hx, hy, b.sizeScale);
+      this.fillArtPixel(hx, hy, b.sizeScale);
     }
     ctx.globalAlpha = 1;
   }
