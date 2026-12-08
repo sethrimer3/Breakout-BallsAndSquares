@@ -33,17 +33,22 @@ export function markBlightEdges(
   region?: SubcellRegion,
 ): number {
   const pad = subs + 2;
+  const subW = grid.subWidth;
+  const subH = grid.subHeight;
   const x0 = region?.x0 ?? 0, y0 = region?.y0 ?? 0;
   const x1 = region?.x1 ?? subs - 1, y1 = region?.y1 ?? subs - 1;
   let any = false;
   for (let y = y0; y <= y1 + 2; y++) {
     const sy = sy0 + y - 1;
+    const row = y * pad;
+    const inY = y > y0 && y <= y1 + 1;
+    const outY = sy < 0 || sy >= subH;
     for (let x = x0; x <= x1 + 2; x++) {
       const sx = sx0 + x - 1;
-      const outside = sx < 0 || sy < 0 || sx >= grid.subWidth || sy >= grid.subHeight;
-      const here = reuseSnapshot ? solid[y * pad + x] !== 0 : outside || grid.isBlightSubAt(sx, sy);
-      if (!reuseSnapshot) solid[y * pad + x] = here ? 1 : 0;
-      if (!any && here && !outside && x > x0 && y > y0 && x <= x1 + 1 && y <= y1 + 1 && (!include || include(sx, sy))) any = true;
+      const outside = outY || sx < 0 || sx >= subW;
+      const here = reuseSnapshot ? solid[row + x] !== 0 : outside || grid.isBlightSubAt(sx, sy);
+      if (!reuseSnapshot) solid[row + x] = here ? 1 : 0;
+      if (!any && here && !outside && inY && x > x0 && x <= x1 + 1 && (!include || include(sx, sy))) any = true;
     }
   }
   const size = subs * EDGE_PIXELS_PER_SUB;
@@ -53,32 +58,41 @@ export function markBlightEdges(
   }
   if (!any) return 0;
   let count = 0;
-  const mark = (x: number, y: number): void => {
-    const i = y * size + x;
-    if (out[i] === 0) {
-      out[i] = 1;
-      count++;
-    }
-  };
   for (let y = y0; y <= y1; y++) {
+    const row = (y + 1) * pad;
+    const top = y * EDGE_PIXELS_PER_SUB;
+    const bottom = top + EDGE_PIXELS_PER_SUB - 1;
+    const topRow = top * size;
+    const botRow = bottom * size;
     for (let x = x0; x <= x1; x++) {
-      const i = (y + 1) * pad + x + 1;
+      const i = row + x + 1;
       if (solid[i] === 0) continue;
       if (include && !include(sx0 + x, sy0 + y)) continue;
       const left = x * EDGE_PIXELS_PER_SUB;
-      const top = y * EDGE_PIXELS_PER_SUB;
       const right = left + EDGE_PIXELS_PER_SUB - 1;
-      const bottom = top + EDGE_PIXELS_PER_SUB - 1;
-      if (solid[i - pad] === 0) for (let p = left; p <= right; p++) mark(p, top);
-      if (solid[i + pad] === 0) for (let p = left; p <= right; p++) mark(p, bottom);
-      if (solid[i - 1] === 0) for (let p = top; p <= bottom; p++) mark(left, p);
-      if (solid[i + 1] === 0) for (let p = top; p <= bottom; p++) mark(right, p);
+      // EDGE_PIXELS_PER_SUB === 2: top/bottom/left/right are pairs of adjacent mask pixels.
+      if (solid[i - pad] === 0) {
+        if (out[topRow + left] === 0) { out[topRow + left] = 1; count++; }
+        if (out[topRow + right] === 0) { out[topRow + right] = 1; count++; }
+      }
+      if (solid[i + pad] === 0) {
+        if (out[botRow + left] === 0) { out[botRow + left] = 1; count++; }
+        if (out[botRow + right] === 0) { out[botRow + right] = 1; count++; }
+      }
+      if (solid[i - 1] === 0) {
+        if (out[topRow + left] === 0) { out[topRow + left] = 1; count++; }
+        if (out[botRow + left] === 0) { out[botRow + left] = 1; count++; }
+      }
+      if (solid[i + 1] === 0) {
+        if (out[topRow + right] === 0) { out[topRow + right] = 1; count++; }
+        if (out[botRow + right] === 0) { out[botRow + right] = 1; count++; }
+      }
       // Join the two faces around a concave corner. This subcell can be
       // surrounded on all four faces while its diagonal opens into the cavity.
-      if (solid[i - pad - 1] === 0) mark(left, top);
-      if (solid[i - pad + 1] === 0) mark(right, top);
-      if (solid[i + pad - 1] === 0) mark(left, bottom);
-      if (solid[i + pad + 1] === 0) mark(right, bottom);
+      if (solid[i - pad - 1] === 0 && out[topRow + left] === 0) { out[topRow + left] = 1; count++; }
+      if (solid[i - pad + 1] === 0 && out[topRow + right] === 0) { out[topRow + right] = 1; count++; }
+      if (solid[i + pad - 1] === 0 && out[botRow + left] === 0) { out[botRow + left] = 1; count++; }
+      if (solid[i + pad + 1] === 0 && out[botRow + right] === 0) { out[botRow + right] = 1; count++; }
     }
   }
   return count;

@@ -86,27 +86,35 @@ export class BloomRenderer {
     const b = this.buffer.begin(cam.viewW, cam.viewH);
     const animTime = still ? 0 : nowSec;
 
-    this.drawPanelBlooms(b, game, nowSec);
-    game.terrain.drawLabGlow(b, cam, game.runStats.time);
+    let drew = this.drawPanelBlooms(b, game, nowSec);
+    if (game.terrain.drawLabGlow(b, cam, game.runStats.time)) drew = true;
     // Tiny 1-subcell LEDs already draw their own 3x3 additive halos in the main pass;
     // skip their extra per-LED fillRects inside the quarter-res bloom buffer on phones.
-    if (!this.coarsePointer?.matches) game.terrain.drawLabLights(b, cam, nowSec, still);
-    this.drawBlightBlooms(b, game, animTime);
-    this.drawBulletBlooms(b, game);
-    this.drawFlashBlooms(b, game);
-    drawSpecialGlow(b, cam, game.specials, animTime);
-    fireRenderer.drawGlow(b, cam, game.fire, game.world, animTime);
+    if (!this.coarsePointer?.matches && game.terrain.drawLabLights(b, cam, nowSec, still)) drew = true;
+    if (this.drawBlightBlooms(b, game, animTime)) drew = true;
+    if (this.drawBulletBlooms(b, game)) drew = true;
+    if (this.drawFlashBlooms(b, game)) drew = true;
+    if (game.specials.blocks.length > 0 || game.specials.motes.length > 0) {
+      drawSpecialGlow(b, cam, game.specials, animTime);
+      drew = true;
+    }
+    if (game.fire.count > 0 || game.fire.burnCount > 0) {
+      fireRenderer.drawGlow(b, cam, game.fire, game.world, animTime);
+      drew = true;
+    }
 
-    this.buffer.composite(ctx, "screen", BLOOM.compositeAlpha);
+    if (drew) this.buffer.composite(ctx, "screen", BLOOM.compositeAlpha);
   }
 
-  private drawPanelBlooms(b: CanvasRenderingContext2D, game: Game, nowSec: number): void {
+  private drawPanelBlooms(b: CanvasRenderingContext2D, game: Game, nowSec: number): boolean {
     const w = game.world;
     const cam = game.camera;
     const cs = w.cellSize;
     const z = cam.zoom;
+    const camX = cam.x, camY = cam.y, vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
     const unit = cs * z;
     const fog = game.fogOff ? undefined : game.fog;
+    let drew = false;
     for (const n of visibleRoomLightIndices(w, cam)) {
       const l = w.roomLights[n];
       if (l.kind === LIGHT_KIND.wash || l.kind === LIGHT_KIND.blight) continue;
@@ -117,8 +125,8 @@ export class BloomRenderer {
       const level = game.terrain.lightLevel(l, nowSec);
       if (level <= 0.02) continue;
 
-      const x = cam.worldToScreenX(l.x0 * cs);
-      const y = cam.worldToScreenY(l.y0 * cs);
+      const x = (l.x0 * cs - camX) * z + halfW;
+      const y = (l.y0 * cs - camY) * z + halfH;
       const pw = (l.x1 - l.x0 + 1) * unit;
       const ph = (l.y1 - l.y0 + 1) * unit;
       let cx = x + pw * 0.5;
@@ -129,35 +137,41 @@ export class BloomRenderer {
         cy = y + (horiz ? (l.wallFace === "south" ? 0.825 : 0.175) : 0.5) * unit;
       }
       const rad = (l.wallFace ? 2.1 : 2.6) * unit;
-      if (cx + rad < 0 || cy + rad < 0 || cx - rad > cam.viewW || cy - rad > cam.viewH) continue;
+      if (cx + rad < 0 || cy + rad < 0 || cx - rad > vw || cy - rad > vh) continue;
 
       const sprite = l.kind === LIGHT_KIND.bright ? this.panelCool : l.kind === LIGHT_KIND.dim ? this.panelWarm : this.panelMint;
       b.globalAlpha = level * (l.wallFace ? 0.65 : 0.75);
       b.drawImage(sprite, cx - rad, cy - rad, rad * 2, rad * 2);
+      drew = true;
     }
-    b.globalAlpha = 1;
+    if (drew) b.globalAlpha = 1;
+    return drew;
   }
 
-  private drawBlightBlooms(b: CanvasRenderingContext2D, game: Game, animTime: number): void {
+  private drawBlightBlooms(b: CanvasRenderingContext2D, game: Game, animTime: number): boolean {
     const cam = game.camera;
     const w = game.world;
     const cs = w.cellSize;
+    const z = cam.zoom, camX = cam.x, camY = cam.y, vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
 
     // Blight edges (cached per chunk) provide the colony-wide crimson/pink aura.
-    game.terrain.drawBlightEdges(b, cam, animTime);
+    let drew = game.terrain.drawBlightEdges(b, cam, animTime);
+    let alphaChanged = false;
 
     const cores = w.blightCores;
     if (cores && cores.length > 0) {
       const pulse = 0.65 + 0.35 * Math.sin(game.runStats.time * 4.5);
+      const coreAlpha = 0.7 * pulse;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         if (!c.alive) continue;
-        const sx = cam.worldToScreenX((c.cx + c.size * 0.5) * cs);
-        const sy = cam.worldToScreenY((c.cy + c.size * 0.5) * cs);
-        const rad = cs * (c.size === 1 ? 2.8 : 5.5) * cam.zoom * (0.92 + 0.12 * pulse);
-        if (sx + rad < 0 || sy + rad < 0 || sx - rad > cam.viewW || sy - rad > cam.viewH) continue;
-        b.globalAlpha = 0.7 * pulse;
+        const sx = ((c.cx + c.size * 0.5) * cs - camX) * z + halfW;
+        const sy = ((c.cy + c.size * 0.5) * cs - camY) * z + halfH;
+        const rad = cs * (c.size === 1 ? 2.8 : 5.5) * z * (0.92 + 0.12 * pulse);
+        if (sx + rad < 0 || sy + rad < 0 || sx - rad > vw || sy - rad > vh) continue;
+        if (!alphaChanged) { b.globalAlpha = coreAlpha; alphaChanged = true; }
         b.drawImage(this.sprites.crimsonGlow, sx - rad, sy - rad, rad * 2, rad * 2);
+        drew = true;
       }
     }
 
@@ -165,6 +179,8 @@ export class BloomRenderer {
     if (gr.glowCount > 0) {
       const now = game.runStats.time;
       const dur = GROWTH.glowDuration;
+      const rad = cs * 3.2 * z;
+      const rad2 = rad * 2;
       for (let k = 0; k < gr.glowCount; k++) {
         const idx = (gr.glowHead - 1 - k + GROWTH.glowCap) % GROWTH.glowCap;
         const age = now - gr.glowTime[idx];
@@ -173,59 +189,76 @@ export class BloomRenderer {
         if (w.health[cell] === 0) continue;
         const cx = cell % w.width;
         const cy = (cell - cx) / w.width;
-        const sx = cam.worldToScreenX((cx + 0.5) * cs);
-        const sy = cam.worldToScreenY((cy + 0.5) * cs);
-        const rad = cs * 3.2 * cam.zoom;
-        if (sx + rad < 0 || sy + rad < 0 || sx - rad > cam.viewW || sy - rad > cam.viewH) continue;
+        const sx = ((cx + 0.5) * cs - camX) * z + halfW;
+        if (sx + rad < 0 || sx - rad > vw) continue;
+        const sy = ((cy + 0.5) * cs - camY) * z + halfH;
+        if (sy + rad < 0 || sy - rad > vh) continue;
         b.globalAlpha = (1 - age / dur) * 0.5;
-        b.drawImage(this.sprites.crimsonGlow, sx - rad, sy - rad, rad * 2, rad * 2);
+        b.drawImage(this.sprites.crimsonGlow, sx - rad, sy - rad, rad2, rad2);
+        alphaChanged = true;
+        drew = true;
       }
     }
-    b.globalAlpha = 1;
+    if (alphaChanged) b.globalAlpha = 1;
+    return drew;
   }
 
-  private drawBulletBlooms(b: CanvasRenderingContext2D, game: Game): void {
-    if (game.combat.bullets.activeCount === 0) return;
+  private drawBulletBlooms(b: CanvasRenderingContext2D, game: Game): boolean {
+    if (game.combat.bullets.activeCount === 0) return false;
     const cam = game.camera;
     const z = cam.zoom;
+    const camX = cam.x, camY = cam.y;
     const vw = cam.viewW;
     const vh = cam.viewH;
+    const halfW = vw * 0.5, halfH = vh * 0.5;
     const items = game.combat.bullets.items;
+    let drew = false;
+    let lastAlpha = 1;
     for (let i = 0; i < items.length; i++) {
       const bul = items[i];
       if (!bul.active) continue;
-      const sx = cam.worldToScreenX(bul.x);
-      const sy = cam.worldToScreenY(bul.y);
       const isRocket = bul.style === 1;
       const isSniper = bul.style === 2;
       const rad = (isRocket ? 15 : isSniper ? 11 : 8) * z;
-      if (sx + rad < 0 || sy + rad < 0 || sx - rad > vw || sy - rad > vh) continue;
+      const sx = (bul.x - camX) * z + halfW;
+      if (sx + rad < 0 || sx - rad > vw) continue;
+      const sy = (bul.y - camY) * z + halfH;
+      if (sy + rad < 0 || sy - rad > vh) continue;
       const sprite = isRocket ? this.sprites.hotGlow : isSniper ? this.cyanGlow : this.panelWarm;
-      b.globalAlpha = isRocket ? 0.65 : isSniper ? 0.52 : 0.42;
+      const alpha = isRocket ? 0.65 : isSniper ? 0.52 : 0.42;
+      if (alpha !== lastAlpha) { b.globalAlpha = alpha; lastAlpha = alpha; }
       b.drawImage(sprite, sx - rad, sy - rad, rad * 2, rad * 2);
+      drew = true;
     }
-    b.globalAlpha = 1;
+    if (lastAlpha !== 1) b.globalAlpha = 1;
+    return drew;
   }
 
-  private drawFlashBlooms(b: CanvasRenderingContext2D, game: Game): void {
+  private drawFlashBlooms(b: CanvasRenderingContext2D, game: Game): boolean {
     const mult = game.muzzleFlashMultiplier;
-    if (mult <= 0 || game.flashes.length === 0) return;
+    if (mult <= 0 || game.flashes.length === 0) return false;
     const cam = game.camera;
     const z = cam.zoom;
+    const camX = cam.x, camY = cam.y;
     const vw = cam.viewW;
     const vh = cam.viewH;
+    const halfW = vw * 0.5, halfH = vh * 0.5;
+    let drew = false;
     for (const f of game.flashes) {
       const life = Math.max(0, f.life / f.maxLife);
       if (life <= 0) continue;
-      const intensity = Math.pow(life, 0.7) * mult;
-      const sx = cam.worldToScreenX(f.x);
-      const sy = cam.worldToScreenY(f.y);
       const isExplosion = f.ownerId < 0;
       const rad = (isExplosion ? Math.min(f.radius * 0.55, 72) : 15) * z;
-      if (sx + rad < 0 || sy + rad < 0 || sx - rad > vw || sy - rad > vh) continue;
+      const sx = (f.x - camX) * z + halfW;
+      if (sx + rad < 0 || sx - rad > vw) continue;
+      const sy = (f.y - camY) * z + halfH;
+      if (sy + rad < 0 || sy - rad > vh) continue;
+      const intensity = Math.pow(life, 0.7) * mult;
       b.globalAlpha = Math.min(1, intensity * (isExplosion ? 0.85 : 0.55));
       b.drawImage(isExplosion ? this.sprites.hotGlow : this.sprites.warmGlow, sx - rad, sy - rad, rad * 2, rad * 2);
+      drew = true;
     }
-    b.globalAlpha = 1;
+    if (drew) b.globalAlpha = 1;
+    return drew;
   }
 }

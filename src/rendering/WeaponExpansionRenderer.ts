@@ -251,12 +251,20 @@ export function drawWeaponExpansion(ctx: CanvasRenderingContext2D, game: Game, r
   // Overcharge Conductor has its own renderer (block charge, electric blasts, chain lightning).
   ctx.restore();
   drawOvercharge(ctx, game, reduced);
-  ctx.save();
-
   // Circuit Runner: crisp right-angled Tron-like traces cooling orange -> light blue -> blue -> purple.
+  const circuitSegs = game.combat.circuit.segments;
+  let anyCircuit = false;
+  for (let i = 0; i < circuitSegs.length; i++) if (circuitSegs[i].active) { anyCircuit = true; break; }
+  const hasBullets = game.combat.bullets.activeCount > 0;
+  if (!anyCircuit && hasBullets) {
+    const items = game.combat.bullets.items;
+    for (let i = 0; i < items.length; i++) if (items[i].active && items[i].circuit) { anyCircuit = true; break; }
+  }
+  if (!anyCircuit) return;
+  ctx.save();
   ctx.lineCap = "square";
   ctx.lineJoin = "miter";
-  for (const seg of game.combat.circuit.segments) {
+  for (const seg of circuitSegs) {
     if (!seg.active) continue;
     const x1 = cam.worldToScreenX(seg.x1);
     const y1 = cam.worldToScreenY(seg.y1);
@@ -301,7 +309,7 @@ export function drawWeaponExpansion(ctx: CanvasRenderingContext2D, game: Game, r
     }
   }
 
-  for (const b of game.combat.bullets.items) {
+  if (hasBullets) for (const b of game.combat.bullets.items) {
     if (!b.active || !b.circuit) continue;
     const x = cam.worldToScreenX(b.x);
     const y = cam.worldToScreenY(b.y);

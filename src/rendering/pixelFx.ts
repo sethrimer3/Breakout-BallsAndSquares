@@ -9,11 +9,18 @@ import type { CameraSystem } from "../systems/CameraSystem";
 
 /** Fill `n` x `n` art pixels starting at grid cell (gx, gy), snapped to screen pixels. */
 export function fillArtPixel(ctx: CanvasRenderingContext2D, cam: CameraSystem, gx: number, gy: number, n = 1): void {
-  const x0 = Math.round(cam.worldToScreenX(gx * ART_PIXEL));
-  const y0 = Math.round(cam.worldToScreenY(gy * ART_PIXEL));
-  const x1 = Math.round(cam.worldToScreenX((gx + n) * ART_PIXEL));
-  const y1 = Math.round(cam.worldToScreenY((gy + n) * ART_PIXEL));
-  ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+  const zoom = cam.zoom;
+  const camX = cam.x;
+  const camY = cam.y;
+  const halfW = cam.viewW * 0.5;
+  const halfH = cam.viewH * 0.5;
+  const x0 = Math.round((gx * ART_PIXEL - camX) * zoom + halfW);
+  const y0 = Math.round((gy * ART_PIXEL - camY) * zoom + halfH);
+  const x1 = Math.round(((gx + n) * ART_PIXEL - camX) * zoom + halfW);
+  const y1 = Math.round(((gy + n) * ART_PIXEL - camY) * zoom + halfH);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  ctx.fillRect(x0, y0, w > 1 ? w : 1, h > 1 ? h : 1);
 }
 
 /**
@@ -97,12 +104,17 @@ export function drawPixelSprite(ctx: CanvasRenderingContext2D, cam: CameraSystem
   const half = (sprite.width - 1) / 2;
   const gx = Math.floor(wx / ART_PIXEL) - half;
   const gy = Math.floor(wy / ART_PIXEL) - half;
-  const x0 = Math.round(cam.worldToScreenX(gx * ART_PIXEL));
-  const y0 = Math.round(cam.worldToScreenY(gy * ART_PIXEL));
-  const x1 = Math.round(cam.worldToScreenX((gx + sprite.width) * ART_PIXEL));
-  const y1 = Math.round(cam.worldToScreenY((gy + sprite.height) * ART_PIXEL));
+  const zoom = cam.zoom;
+  const camX = cam.x;
+  const camY = cam.y;
+  const halfW = cam.viewW * 0.5;
+  const halfH = cam.viewH * 0.5;
+  const x0 = Math.round((gx * ART_PIXEL - camX) * zoom + halfW);
+  const y0 = Math.round((gy * ART_PIXEL - camY) * zoom + halfH);
+  const x1 = Math.round(((gx + sprite.width) * ART_PIXEL - camX) * zoom + halfW);
+  const y1 = Math.round(((gy + sprite.height) * ART_PIXEL - camY) * zoom + halfH);
   const smoothing = ctx.imageSmoothingEnabled;
-  ctx.imageSmoothingEnabled = false;
+  if (smoothing) ctx.imageSmoothingEnabled = false;
   ctx.drawImage(sprite, x0, y0, x1 - x0, y1 - y0);
-  ctx.imageSmoothingEnabled = smoothing;
+  if (smoothing) ctx.imageSmoothingEnabled = true;
 }

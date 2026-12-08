@@ -367,11 +367,11 @@ export class LightRenderer {
     const scatterStops = fiery ? FIERY_SCATTER_STOPS : SCATTER_STOPS;
     if (flashMult > 0) {
       for (const fl of game.flashes) {
-        const intensity = Math.pow(Math.max(0, fl.life / fl.maxLife), 0.65) * flashMult;
+        const rad = fl.radius * cam.zoom;
         const sx = cam.worldToScreenX(fl.x);
         const sy = cam.worldToScreenY(fl.y);
-        const rad = fl.radius * cam.zoom;
         if (rad <= 0 || sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
+        const intensity = Math.pow(Math.max(0, fl.life / fl.maxLife), 0.65) * flashMult;
         if (fl.hasPolygon) {
           this.tracePolygonPath(air, game, fl.poly, fl.polyCount);
           fillTracedGradient(air, lmDpr, sx, sy, rad, flashStops, intensity);
@@ -473,11 +473,11 @@ export class LightRenderer {
     if (flashMult > 0) {
       for (const fl of game.flashes) {
         if (!fl.hasPolygon) continue;
-        const intensity = Math.pow(Math.max(0, fl.life / fl.maxLife), 0.7) * flashMult;
+        const rad = fl.radius * cam.zoom;
         const sx = cam.worldToScreenX(fl.x);
         const sy = cam.worldToScreenY(fl.y);
-        const rad = fl.radius * cam.zoom;
         if (rad <= 0 || sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
+        const intensity = Math.pow(Math.max(0, fl.life / fl.maxLife), 0.7) * flashMult;
         scatter ??= this.beginLayer(lmW, lmH, lmDpr);
         this.layerRegion.include(sx, sy, rad);
         this.tracePolygonPath(scatter, game, fl.poly, fl.polyCount);

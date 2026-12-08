@@ -93,6 +93,7 @@ const CRYSTAL_ORANGE = [212, 120, 48] as const;
 const CRYSTAL_GREEN = [70, 182, 118] as const;
 const CRYSTAL_GOLD = [214, 170, 52] as const;
 const ZERO_RGB: RGB = [0, 0, 0];
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 /** A soft round light falloff in one color, for drawing scaled into the lightmap. */
 function radialSprite(c: RGB): HTMLCanvasElement {
@@ -206,9 +207,11 @@ export class TerrainRenderer {
   private surfaceGeometry: (SurfaceOutlineCache | null)[];
   /** One pixel per world cell: what the lab's emergency power keeps lit. */
   private glowCanvas: HTMLCanvasElement;
+  private glowCtx: CanvasRenderingContext2D;
   private glowMask: Uint8Array;
   private glowChunks: Uint8Array;
   private image: ImageData;
+  private image32: Uint32Array | null;
   private scratch: number[] = [];
   /** Old-coordinate artwork that must be repainted before it appears on screen. */
   private readonly rebasedChunks: Uint8Array;
@@ -231,12 +234,13 @@ export class TerrainRenderer {
   /** Bumped whenever a chunk's mask changes, so the fire knows to repaint. */
   private edgeVersion = 0;
   /** Unmasked noise changes on animation ticks, independently of growing contours. */
-  private edgeNoise = new WeakMap<HTMLCanvasElement, {canvas:HTMLCanvasElement;key:string}>();
+  private edgeNoise = new WeakMap<HTMLCanvasElement, { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; key: string }>();
   private edgeChunkVersion: Uint32Array;
   private dormantChunkVersion: Uint32Array;
   private edgeUnion = document.createElement("canvas");
   private edgeFire = document.createElement("canvas");
   private edgeFireLow = document.createElement("canvas");
+  private edgeFireLowCtx: CanvasRenderingContext2D | null = null;
   private edgeFireKey = "";
   private edgeUnionKey = "";
   /** Per chunk: the edges of dormant Blight, drawn with a frozen, darkened fire. */
@@ -259,6 +263,7 @@ export class TerrainRenderer {
   private floorMat: Uint8Array = new Uint8Array(0);
   private readonly floorRegions: FloorRegions;
   private floorView = document.createElement("canvas");
+  private floorViewCtx: CanvasRenderingContext2D | null = null;
   private floorViewKey = "";
   private lastFloorKey = "";
   /** Soft round light sprites (white and Blight pink) for the room lights. */
@@ -293,6 +298,7 @@ export class TerrainRenderer {
     this.blightCells = new Array<Uint8Array | null>(n).fill(null);
     this.blightCellCounts = new Uint32Array(n);
     this.image = new ImageData(chunkSize * TEX, chunkSize * TEX);
+    this.image32 = LITTLE_ENDIAN ? new Uint32Array(this.image.data.buffer) : null;
     const edgeSize = subChunk * EDGE_PIXELS_PER_SUB;
     this.edgeMasks = new Array<HTMLCanvasElement | null>(n).fill(null);
     this.edgeValues = new Array<BinaryMask | null>(n).fill(null);
@@ -311,6 +317,7 @@ export class TerrainRenderer {
     this.glowCanvas = document.createElement("canvas");
     this.glowCanvas.width = world.width;
     this.glowCanvas.height = world.height;
+    this.glowCtx = this.glowCanvas.getContext("2d")!;
     this.glowMask = new Uint8Array(world.width * world.height);
     this.floorCanvas = document.createElement("canvas");
     this.floorCanvas.width = world.width * TEX;
@@ -323,7 +330,7 @@ export class TerrainRenderer {
         const idx = cy * world.width + cx;
         if (this.glowMask[idx]) {
           this.glowMask[idx] = 0;
-          this.glowCanvas.getContext("2d")!.clearRect(cx, cy, 1, 1);
+          this.glowCtx.clearRect(cx, cy, 1, 1);
         }
       }
       // Walls coming down (or Blight filling in) move the floor's contact shadows.
@@ -558,7 +565,7 @@ export class TerrainRenderer {
       const height = Math.max(1, Math.ceil(cam.viewH * scale));
       if (this.floorView.width !== width) this.floorView.width = width;
       if (this.floorView.height !== height) this.floorView.height = height;
-      const target = this.floorView.getContext("2d")!;
+      const target = (this.floorViewCtx ??= this.floorView.getContext("2d")!);
       target.setTransform(1, 0, 0, 1, 0, 0);
       target.clearRect(0, 0, width, height);
       target.setTransform(scale, 0, 0, scale, 0, 0);
@@ -751,33 +758,41 @@ export class TerrainRenderer {
    * Blinking status lights and pulsing machine cores, drawn additively after the
    * lighting pass so they shine in the dark. `still` (reduced motion) holds them steady.
    */
-  drawLabLights(ctx: CanvasRenderingContext2D, cam: CameraSystem, time: number, still: boolean, fog?: FogOfWar): void {
+  drawLabLights(ctx: CanvasRenderingContext2D, cam: CameraSystem, time: number, still: boolean, fog?: FogOfWar): boolean {
     const w = this.world;
     const lights = this.lights;
-    if (lights.length === 0) return;
+    if (lights.length === 0) return false;
     const ss = w.subCellSize;
     const sw = w.subWidth;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
     const x0 = Math.floor(cam.screenToWorldX(0) / ss) - 2;
     const y0 = Math.floor(cam.screenToWorldY(0) / ss) - 2;
     const x1 = Math.ceil(cam.screenToWorldX(cam.viewW) / ss) + 2;
     const y1 = Math.ceil(cam.screenToWorldY(cam.viewH) / ss) + 2;
-    const px = ss * cam.zoom;
+    const px = ss * zoom;
+    const px3 = px * 3;
     const t = still ? 0 : time;
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
+    let drew = false;
+    let lastFill = "";
     const index = this.lightIndex!;
-    for (let row = Math.max(0, y0); row <= Math.min(w.subHeight-1, y1); row++) {
-      const rowStart = index.rows[row], rowEnd = index.rows[row+1];
+    const subHealth = w.subHealth;
+    const subKind = w.subKind;
+    const subTint = w.subTint;
+    const rowEndLimit = Math.min(w.subHeight - 1, y1);
+    for (let row = Math.max(0, y0); row <= rowEndLimit; row++) {
+      const rowStart = index.rows[row], rowEnd = index.rows[row + 1];
       if (rowStart === rowEnd) continue;
-      const start = index.lowerBound(row*sw+x0, rowStart, rowEnd);
-      const end = index.lowerBound(row*sw+x1+1, start, rowEnd);
+      const start = index.lowerBound(row * sw + x0, rowStart, rowEnd);
+      const end = index.lowerBound(row * sw + x1 + 1, start, rowEnd);
+      const ly = (row * ss - camY) * zoom + halfH;
       for (let n = start; n < end; n++) {
         const si = lights[n];
-        const sy = row, sx = si - row * sw;
-        if (w.subHealth[si] === 0) continue;
-        if (fog && !fogRegionVisible(fog, (sx - 1) * ss, (sy - 1) * ss, (sx + 2) * ss, (sy + 2) * ss)) continue;
-        const k = w.subKind[si];
-        const tint = w.subTint[si];
+        if (subHealth[si] === 0) continue;
+        const sx = si - row * sw;
+        if (fog && !fogRegionVisible(fog, (sx - 1) * ss, (row - 1) * ss, (sx + 2) * ss, (row + 2) * ss)) continue;
+        const k = subKind[si];
+        const tint = subTint[si];
         const r = tint & 63;
         let level: number;
         let css: string;
@@ -786,20 +801,25 @@ export class TerrainRenderer {
           level = still ? 0.8 : ledLevel(r, t);
         } else if (k === SUB.core) {
           css = LAB_CORE_CSS[tint >> 6];
-          level = still ? 0.7 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * (1.2 + (r & 7) * 0.15) + (sx + sy) * 0.45 + (r >> 3)));
+          level = still ? 0.7 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * (1.2 + (r & 7) * 0.15) + (sx + row) * 0.45 + (r >> 3)));
         } else continue;
         if (level <= 0.02) continue;
-        const lx = cam.worldToScreenX(sx * ss);
-        const ly = cam.worldToScreenY(sy * ss);
-        ctx.fillStyle = css;
+        if (!drew) {
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          drew = true;
+        }
+        const lx = (sx * ss - camX) * zoom + halfW;
+        if (css !== lastFill) { ctx.fillStyle = css; lastFill = css; }
         // Soft halo, then the lit pixel itself.
         ctx.globalAlpha = level * (k === SUB.core ? 0.16 : 0.12);
-        ctx.fillRect(lx - px, ly - px, px * 3, px * 3);
+        ctx.fillRect(lx - px, ly - px, px3, px3);
         ctx.globalAlpha = level;
         ctx.fillRect(lx, ly, px, px);
       }
     }
-    ctx.restore();
+    if (drew) ctx.restore();
+    return drew;
   }
 
   private buildGlow(bounds = this.fullBounds()): void {
@@ -858,12 +878,19 @@ export class TerrainRenderer {
   }
 
   /** Add the lab's slowly pulsing glow. Call after the lighting pass. */
-  drawLabGlow(ctx: CanvasRenderingContext2D, cam: CameraSystem, time: number): void {
+  drawLabGlow(ctx: CanvasRenderingContext2D, cam: CameraSystem, time: number): boolean {
+    let any = false;
+    const cols = this.chunks.cols;
+    this.forEachVisibleChunk(cam, (kx, ky) => {
+      if (this.glowChunks[ky * cols + kx]) any = true;
+    });
+    if (!any) return false;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     ctx.globalAlpha = 0.8 + 0.2 * Math.sin(time * 1.6);
     this.drawCellOverlay(ctx, cam, this.glowCanvas, this.glowChunks);
     ctx.restore();
+    return true;
   }
 
   /** Only chunks drawn into the current terrain mask contribute to its revision. */
@@ -974,26 +1001,51 @@ export class TerrainRenderer {
     const kx = k % this.chunks.cols;
     const ky = Math.floor(k / this.chunks.cols);
     const data = this.image.data;
+    const data32 = this.image32;
     const W = world.width;
+    const H = world.height;
+    const subW = world.subWidth;
+    const subH = world.subHeight;
     const health = world.health;
+    const subHealth = world.subHealth;
+    const subKind = world.subKind;
     const tint = world.tint;
+    const frame = world.labLayout?.frame;
+    const lateEnv = frame?.def.environment;
     const col = this.col;
     const maxCap = T.maxHealthCap;
     const put = (tx: number, ty: number, r: number, g: number, b: number, a: number): void => {
-      const p = (ty * texCs + tx) * 4;
-      data[p] = r < 0 ? 0 : r > 255 ? 255 : r;
-      data[p + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-      data[p + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
-      data[p + 3] = a;
+      if (data32) {
+        const rr = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+        const gg = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+        const bb = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+        const aa = a <= 0 ? 0 : a >= 255 ? 255 : (a + 0.5) | 0;
+        data32[ty * texCs + tx] = rr | (gg << 8) | (bb << 16) | (aa << 24);
+      } else {
+        const p = (ty * texCs + tx) * 4;
+        data[p] = r < 0 ? 0 : r > 255 ? 255 : r;
+        data[p + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        data[p + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+        data[p + 3] = a;
+      }
     };
+    const subOpen = (sx: number, sy: number): boolean =>
+      health[(sy >> 1) * W + (sx >> 1)] === 0 && subHealth[sy * subW + sx] === 0;
     for (let ly = y0; ly <= y1; ly++) {
       const cy = ky * cs + ly;
       for (let lx = x0; lx <= x1; lx++) {
         const cx = kx * cs + lx;
         const tx0 = lx * TEX;
         const ty0 = ly * TEX;
-        if (cx >= W || cy >= world.height) {
-          for (let t = 0; t < TEX * TEX; t++) put(tx0 + (t % TEX), ty0 + Math.floor(t / TEX), 0, 0, 0, 0);
+        if (cx >= W || cy >= H) {
+          if (data32) {
+            for (let oy = 0; oy < TEX; oy++) {
+              const row = (ty0 + oy) * texCs + tx0;
+              data32[row] = data32[row + 1] = data32[row + 2] = data32[row + 3] = 0;
+            }
+          } else {
+            for (let t = 0; t < TEX * TEX; t++) put(tx0 + (t % TEX), ty0 + Math.floor(t / TEX), 0, 0, 0, 0);
+          }
           continue;
         }
         const i = cy * W + cx;
@@ -1001,26 +1053,32 @@ export class TerrainRenderer {
         if (hp === 0) {
           // Half-size pixels (Blight, rubble, lab equipment): 2×2 texels each.
           for (let dy = 0; dy < 2; dy++) {
+            const sy = cy * 2 + dy;
+            const by = ty0 + dy * 2;
             for (let dx = 0; dx < 2; dx++) {
               const sx = cx * 2 + dx;
-              const sy = cy * 2 + dy;
-              const si = sy * world.subWidth + sx;
-              const subHp = world.subHealth[si];
+              const si = sy * subW + sx;
+              const subHp = subHealth[si];
               const bx = tx0 + dx * 2;
-              const by = ty0 + dy * 2;
               if (subHp === 0) {
-                put(bx, by, 0, 0, 0, 0);
-                put(bx + 1, by, 0, 0, 0, 0);
-                put(bx, by + 1, 0, 0, 0, 0);
-                put(bx + 1, by + 1, 0, 0, 0, 0);
+                if (data32) {
+                  const r0 = by * texCs + bx;
+                  data32[r0] = data32[r0 + 1] = 0;
+                  data32[r0 + texCs] = data32[r0 + texCs + 1] = 0;
+                } else {
+                  put(bx, by, 0, 0, 0, 0);
+                  put(bx + 1, by, 0, 0, 0, 0);
+                  put(bx, by + 1, 0, 0, 0, 0);
+                  put(bx + 1, by + 1, 0, 0, 0, 0);
+                }
                 continue;
               }
               this.subColor(si, sx, sy, subHp, col);
-              const subUp = sy > 0 && !world.subSolidAt(sx, sy - 1);
-              const subLeft = sx > 0 && !world.subSolidAt(sx - 1, sy);
-              const subDown = sy < world.subHeight - 1 && !world.subSolidAt(sx, sy + 1);
-              const subRight = sx < world.subWidth - 1 && !world.subSolidAt(sx + 1, sy);
-              const sk = world.subKind[si];
+              const subUp = sy > 0 && subOpen(sx, sy - 1);
+              const subLeft = sx > 0 && subOpen(sx - 1, sy);
+              const subDown = sy < subH - 1 && subOpen(sx, sy + 1);
+              const subRight = sx < subW - 1 && subOpen(sx + 1, sy);
+              const sk = subKind[si];
               const shaded = this.shaded;
               for (let oy = 0; oy < 2; oy++) {
                 for (let ox = 0; ox < 2; ox++) {
@@ -1078,8 +1136,6 @@ export class TerrainRenderer {
         }
         const t = tint[i] / 255;
         const tier = this.materialTier(cx, cy);
-        const frame = world.labLayout?.frame;
-        const lateEnv = frame?.def.environment;
         const lateTier = lateEnv && frame ? lateBlendedTier(frame, cx, cy) : tier;
         const lateFeature = lateEnv && frame ? lateCellFeature(frame, cx, cy) : "solid";
         const base = lateEnv ? ZERO_RGB : materialColor(tier, !!frame?.def.framework);
@@ -1431,8 +1487,8 @@ export class TerrainRenderer {
    * pixel size, cut to the edges and scaled up unsmoothed. It is anchored to the
    * world and emissive, so draw it after the lighting pass. `seconds` is wall clock.
    */
-  drawBlightEdges(ctx: CanvasRenderingContext2D, cam: CameraSystem, seconds: number, fog?: FogOfWar): void {
-    if (this.edgeLiveCount === 0 && this.dormantLiveCount === 0) return;
+  drawBlightEdges(ctx: CanvasRenderingContext2D, cam: CameraSystem, seconds: number, fog?: FogOfWar): boolean {
+    if (this.edgeLiveCount === 0 && this.dormantLiveCount === 0) return false;
     let visible: Uint8Array | undefined;
     if (fog) {
       visible = this.edgeVisibility;
@@ -1444,12 +1500,14 @@ export class TerrainRenderer {
       });
     }
     const shrink = this.coarsePointer?.matches || cam.zoom < EDGE_FIRE_FULL_ZOOM ? 2 : 1;
+    let drew = false;
     if (this.edgeLiveCount > 0) {
-      this.drawEdgeLayer(ctx, cam, this.edgeMasks, this.edgeLive, this.edgeUnion, this.edgeFire, seconds, shrink, false, visible);
+      if (this.drawEdgeLayer(ctx, cam, this.edgeMasks, this.edgeLive, this.edgeUnion, this.edgeFire, seconds, shrink, false, visible)) drew = true;
     }
     if (this.dormantLiveCount > 0) {
-      this.drawEdgeLayer(ctx, cam, this.dormantMasks, this.dormantLive, this.dormantUnion, this.dormantFire, seconds, shrink, true, visible);
+      if (this.drawEdgeLayer(ctx, cam, this.dormantMasks, this.dormantLive, this.dormantUnion, this.dormantFire, seconds, shrink, true, visible)) drew = true;
     }
+    return drew;
   }
 
   /**
@@ -1467,7 +1525,7 @@ export class TerrainRenderer {
     shrink: number,
     frozen: boolean,
     visible?: Uint8Array,
-  ): void {
+  ): boolean {
     const size = this.edgeImage.width;
     const cols = this.chunks.cols;
     let kx0 = Infinity;
@@ -1481,7 +1539,7 @@ export class TerrainRenderer {
       if (kx > kx1) kx1 = kx;
       if (ky > ky1) ky1 = ky;
     });
-    if (kx1 < 0) return;
+    if (kx1 < 0) return false;
     const w = (kx1 - kx0 + 1) * size;
     const h = (ky1 - ky0 + 1) * size;
     // Growth outside this view must not invalidate the visible fire/mask cache.
@@ -1507,6 +1565,7 @@ export class TerrainRenderer {
       ctx.drawImage(fire, (kx - kx0) * size, (ky - ky0) * size, size, size, sx, sy, sw, sh);
     });
     ctx.imageSmoothingEnabled = smoothing;
+    return true;
   }
 
   private paintEdgeFire(
@@ -1536,7 +1595,7 @@ export class TerrainRenderer {
     }
     if (rebuildMask) {
       const u = union.getContext("2d")!;
-      u.clearRect(0, 0, union.width, union.height);
+      u.clearRect(0, 0, w, h);
       for (let ky = ky0; ky <= ky1; ky++) {
         for (let kx = kx0; kx <= kx1; kx++) {
           const k = ky * cols + kx;
@@ -1546,20 +1605,21 @@ export class TerrainRenderer {
     }
     let cached = this.edgeNoise.get(fire);
     if (!cached) {
-      cached = {canvas:document.createElement("canvas"),key:""};
-      this.edgeNoise.set(fire,cached);
+      const canvas = document.createElement("canvas");
+      cached = { canvas, ctx: canvas.getContext("2d")!, key: "" };
+      this.edgeNoise.set(fire, cached);
     }
     let occupancy = "";
-    for (let ky=ky0;ky<=ky1;ky++) for(let kx=kx0;kx<=kx1;kx++) occupancy += live[ky*cols+kx] ? "1" : "0";
+    for (let ky = ky0; ky <= ky1; ky++) for (let kx = kx0; kx <= kx1; kx++) occupancy += live[ky * cols + kx] ? "1" : "0";
     const noiseKey = `${Math.floor(seconds * EDGE_FIRE_FPS)}:${kx0}:${ky0}:${kx1}:${ky1}:${shrink}:${frozen}:${occupancy}`;
     if (cached.key !== noiseKey || cached.canvas.width !== fire.width || cached.canvas.height !== fire.height) {
       cached.key = noiseKey;
       const noise = cached.canvas;
-      if (noise.width !== fire.width || noise.height !== fire.height) { noise.width=fire.width;noise.height=fire.height; }
-      const f = noise.getContext("2d")!;
+      if (noise.width !== fire.width || noise.height !== fire.height) { noise.width = fire.width; noise.height = fire.height; }
+      const f = cached.ctx;
       f.setTransform(1, 0, 0, 1, 0, 0);
       f.globalCompositeOperation = "source-over";
-      f.clearRect(0, 0, noise.width, noise.height);
+      f.clearRect(0, 0, w, h);
       // Clip procedural painting to occupied chunks, not the empty space between
       // distant Blight patches. Keep world coordinates so noise remains seamless.
       const clipChunks = (target: CanvasRenderingContext2D, worldSpace: boolean): void => {
@@ -1581,7 +1641,7 @@ export class TerrainRenderer {
         const lh = Math.ceil(h / shrink);
         if (low.width < lw) low.width = lw;
         if (low.height < lh) low.height = lh;
-        const l = low.getContext("2d")!;
+        const l = (this.edgeFireLowCtx ??= low.getContext("2d")!);
         l.setTransform(1 / shrink, 0, 0, 1 / shrink, -ox / shrink, -oy / shrink);
         l.save();
         clipChunks(l, true);
@@ -1604,12 +1664,12 @@ export class TerrainRenderer {
       f.globalCompositeOperation = "source-over";
     }
     const f = fire.getContext("2d")!;
-    f.setTransform(1,0,0,1,0,0);
+    f.setTransform(1, 0, 0, 1, 0, 0);
     f.globalCompositeOperation = "source-over";
-    f.clearRect(0,0,fire.width,fire.height);
-    f.drawImage(cached.canvas,0,0);
+    f.clearRect(0, 0, w, h);
+    f.drawImage(cached.canvas, 0, 0, w, h, 0, 0, w, h);
     f.globalCompositeOperation = "destination-in";
-    f.drawImage(union,0,0);
+    f.drawImage(union, 0, 0, w, h, 0, 0, w, h);
     f.globalCompositeOperation = "source-over";
   }
 

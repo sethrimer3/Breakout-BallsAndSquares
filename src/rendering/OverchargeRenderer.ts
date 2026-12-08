@@ -35,26 +35,46 @@ function stream(seed: number): () => number {
 }
 
 export function drawOvercharge(ctx: CanvasRenderingContext2D, game: Game, reduced: boolean): void {
+  const oc = game.combat.overcharge;
+  const hasBullets = game.combat.bullets.activeCount > 0;
+  let anyActive = false;
+  if (oc.entries.length > 0) {
+    for (let i = 0; i < oc.entries.length; i++) if (oc.entries[i].active) { anyActive = true; break; }
+  }
+  if (!anyActive && oc.blasts.length > 0) {
+    for (let i = 0; i < oc.blasts.length; i++) if (oc.blasts[i].active) { anyActive = true; break; }
+  }
+  if (!anyActive && oc.arcs.length > 0) {
+    for (let i = 0; i < oc.arcs.length; i++) if (oc.arcs[i].active) { anyActive = true; break; }
+  }
+  if (!anyActive && hasBullets) {
+    const items = game.combat.bullets.items;
+    for (let i = 0; i < items.length; i++) if (items[i].active && items[i].overcharge) { anyActive = true; break; }
+  }
+  if (!anyActive) return;
+
   const cam = game.camera;
   const now = reduced ? 0 : performance.now() / 1000;
   const tick = Math.floor(now * 14);
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
 
-  for (const b of game.combat.bullets.items) {
-    if (!b.active || !b.overcharge) continue;
-    const x = cam.worldToScreenX(b.x);
-    const y = cam.worldToScreenY(b.y);
-    if (x < -16 || y < -16 || x > cam.viewW + 16 || y > cam.viewH + 16) continue;
-    const tail = Math.min(5, b.traveled);
-    ctx.fillStyle = HALO;
-    forEachLinePixel(b.x - b.dx * tail, b.y - b.dy * tail, b.x, b.y, (gx, gy, t) => {
-      ctx.globalAlpha = 0.25 + 0.7 * t;
-      fillArtPixel(ctx, cam, gx, gy);
-    });
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = CORE;
-    fillArtPixel(ctx, cam, Math.floor(b.x / ART_PIXEL), Math.floor(b.y / ART_PIXEL));
+  if (hasBullets) {
+    for (const b of game.combat.bullets.items) {
+      if (!b.active || !b.overcharge) continue;
+      const x = cam.worldToScreenX(b.x);
+      const y = cam.worldToScreenY(b.y);
+      if (x < -16 || y < -16 || x > cam.viewW + 16 || y > cam.viewH + 16) continue;
+      const tail = Math.min(5, b.traveled);
+      ctx.fillStyle = HALO;
+      forEachLinePixel(b.x - b.dx * tail, b.y - b.dy * tail, b.x, b.y, (gx, gy, t) => {
+        ctx.globalAlpha = 0.25 + 0.7 * t;
+        fillArtPixel(ctx, cam, gx, gy);
+      });
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = CORE;
+      fillArtPixel(ctx, cam, Math.floor(b.x / ART_PIXEL), Math.floor(b.y / ART_PIXEL));
+    }
   }
 
   const cs = game.world.cellSize;
@@ -117,31 +137,47 @@ function drawChargedBlock(
   // 1) Electric fill: brightest at the block's heart, dithered toward its
   //    edges, with per-pixel crackle noise that shimmers over time.
   const mid = (n - 1) / 2;
+  let lastFill = "";
+  let lastAlpha = -1;
   for (let j = 1; j < n - 1; j++) {
     for (let i = 1; i < n - 1; i++) {
       const d = Math.max(Math.abs(i - mid), Math.abs(j - mid)) / mid; // 0 center .. 1 edge
       const noise = hash3(gx0 + i, gy0 + j, slow);
       const v = heat * (1.1 - 0.7 * d) + (noise - 0.5) * 0.5;
       if (v < bayer(gx0 + i, gy0 + j) * 0.9) continue;
-      if (v > 0.95) { ctx.fillStyle = CORE; ctx.globalAlpha = 0.85; }
-      else if (v > 0.6) { ctx.fillStyle = BRIGHT; ctx.globalAlpha = 0.7; }
-      else if (v > 0.3) { ctx.fillStyle = HALO; ctx.globalAlpha = 0.55; }
-      else { ctx.fillStyle = DEEP; ctx.globalAlpha = 0.6; }
+      let fill: string;
+      let a: number;
+      if (v > 0.95) { fill = CORE; a = 0.85; }
+      else if (v > 0.6) { fill = BRIGHT; a = 0.7; }
+      else if (v > 0.3) { fill = HALO; a = 0.55; }
+      else { fill = DEEP; a = 0.6; }
+      if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+      if (a !== lastAlpha) { ctx.globalAlpha = a; lastAlpha = a; }
       fillArtPixel(ctx, cam, gx0 + i, gy0 + j);
     }
   }
 
-  // 2) Glowing outline, pulsing faster as discharge nears.
+  // 2) Glowing outline, pulsing faster as discharge nears (4 edge bars instead of 4n pixels).
   const pulse = reduced ? 1 : 0.7 + 0.3 * Math.sin(tick * (0.9 + urgency * 2.2));
   ctx.fillStyle = armed ? BRIGHT : HALO;
   ctx.globalAlpha = (armed ? 0.7 : 0.45) * pulse;
-  for (let i = 0; i < n; i++) {
-    fillArtPixel(ctx, cam, gx0 + i, gy0);
-    fillArtPixel(ctx, cam, gx0 + i, gy0 + n - 1);
-    if (i > 0 && i < n - 1) {
-      fillArtPixel(ctx, cam, gx0, gy0 + i);
-      fillArtPixel(ctx, cam, gx0 + n - 1, gy0 + i);
-    }
+  const sx0 = Math.round(cam.worldToScreenX(gx0 * ART_PIXEL));
+  const sy0 = Math.round(cam.worldToScreenY(gy0 * ART_PIXEL));
+  const sx1 = Math.round(cam.worldToScreenX((gx0 + 1) * ART_PIXEL));
+  const sy1 = Math.round(cam.worldToScreenY((gy0 + 1) * ART_PIXEL));
+  const sxN0 = Math.round(cam.worldToScreenX((gx0 + n - 1) * ART_PIXEL));
+  const syN0 = Math.round(cam.worldToScreenY((gy0 + n - 1) * ART_PIXEL));
+  const sxN1 = Math.round(cam.worldToScreenX((gx0 + n) * ART_PIXEL));
+  const syN1 = Math.round(cam.worldToScreenY((gy0 + n) * ART_PIXEL));
+  const edgeW = Math.max(1, sx1 - sx0);
+  const edgeH = Math.max(1, sy1 - sy0);
+  const rightW = Math.max(1, sxN1 - sxN0);
+  const botH = Math.max(1, syN1 - syN0);
+  ctx.fillRect(sx0, sy0, Math.max(1, sxN1 - sx0), edgeH);
+  ctx.fillRect(sx0, syN0, Math.max(1, sxN1 - sx0), botH);
+  if (n > 2 && syN0 > sy1) {
+    ctx.fillRect(sx0, sy1, edgeW, syN0 - sy1);
+    ctx.fillRect(sxN0, sy1, rightW, syN0 - sy1);
   }
 
   // 3) Crawling veins: short random walks across the block, re-rolled each tick.
