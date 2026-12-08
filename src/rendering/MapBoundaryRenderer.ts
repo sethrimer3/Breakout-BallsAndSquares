@@ -53,27 +53,39 @@ function texture(w: PixelWorld, cache: BoundaryCache, key: number, cx: number, c
 
 /** Cached opaque pass; gameplay fog must be drawn afterward. */
 export function drawMapBoundary(ctx: CanvasRenderingContext2D, w: PixelWorld, cam: CameraSystem): void {
-  const cache = cacheFor(w), size = w.cellSize*cam.zoom;
+  const cache = cacheFor(w), size = w.cellSize * cam.zoom;
   const left = cam.worldToScreenX(0), top = cam.worldToScreenY(0);
   const right = cam.worldToScreenX(w.worldWidth), bottom = cam.worldToScreenY(w.worldHeight);
+  const x0 = Math.max(0, Math.floor(cam.screenToWorldX(0) / w.cellSize / CHUNK));
+  const y0 = Math.max(0, Math.floor(cam.screenToWorldY(0) / w.cellSize / CHUNK));
+  const x1 = Math.min(cache.columns, Math.ceil(cam.screenToWorldX(cam.viewW) / w.cellSize / CHUNK));
+  const y1 = Math.min(Math.ceil(w.height / CHUNK), Math.ceil(cam.screenToWorldY(cam.viewH) / w.cellSize / CHUNK));
+  const hasMargin = left > 0 || right < cam.viewW || top > 0 || bottom < cam.viewH;
+  let hasChunk = false;
+  if (!hasMargin) {
+    const kinds = cache.kinds, cols = cache.columns;
+    outer: for (let cy = y0; cy < y1; cy++) {
+      const row = cy * cols;
+      for (let cx = x0; cx < x1; cx++) {
+        if (kinds[row + cx] !== 0) { hasChunk = true; break outer; }
+      }
+    }
+    if (!hasChunk) return;
+  }
   ctx.save(); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = '#000';
   // Outside the storage grid needs no cell traversal, even at extreme zoom levels.
-  if (left > 0) ctx.fillRect(0,0,left,cam.viewH);
-  if (right < cam.viewW) ctx.fillRect(right,0,cam.viewW-right,cam.viewH);
-  if (top > 0) ctx.fillRect(0,0,cam.viewW,top);
-  if (bottom < cam.viewH) ctx.fillRect(0,bottom,cam.viewW,cam.viewH-bottom);
-  const x0 = Math.max(0,Math.floor(cam.screenToWorldX(0)/w.cellSize/CHUNK));
-  const y0 = Math.max(0,Math.floor(cam.screenToWorldY(0)/w.cellSize/CHUNK));
-  const x1 = Math.min(cache.columns,Math.ceil(cam.screenToWorldX(cam.viewW)/w.cellSize/CHUNK));
-  const y1 = Math.min(Math.ceil(w.height/CHUNK),Math.ceil(cam.screenToWorldY(cam.viewH)/w.cellSize/CHUNK));
-  for (let cy=y0;cy<y1;cy++) for (let cx=x0;cx<x1;cx++) {
-    const key=cy*cache.columns+cx, kind=cache.kinds[key];
+  if (left > 0) ctx.fillRect(0, 0, left, cam.viewH);
+  if (right < cam.viewW) ctx.fillRect(right, 0, cam.viewW - right, cam.viewH);
+  if (top > 0) ctx.fillRect(0, 0, cam.viewW, top);
+  if (bottom < cam.viewH) ctx.fillRect(0, bottom, cam.viewW, cam.viewH - bottom);
+  for (let cy = y0; cy < y1; cy++) for (let cx = x0; cx < x1; cx++) {
+    const key = cy * cache.columns + cx, kind = cache.kinds[key];
     if (!kind) continue;
-    const x=left+cx*CHUNK*size, y=top+cy*CHUNK*size;
-    const width=Math.min(CHUNK,w.width-cx*CHUNK)*size, height=Math.min(CHUNK,w.height-cy*CHUNK)*size;
-    if (kind===1) ctx.fillRect(x,y,width+.25,height+.25);
-    else ctx.drawImage(texture(w,cache,key,cx,cy),x,y,width,height);
+    const x = left + cx * CHUNK * size, y = top + cy * CHUNK * size;
+    const width = Math.min(CHUNK, w.width - cx * CHUNK) * size, height = Math.min(CHUNK, w.height - cy * CHUNK) * size;
+    if (kind === 1) ctx.fillRect(x, y, width + .25, height + .25);
+    else ctx.drawImage(texture(w, cache, key, cx, cy), x, y, width, height);
   }
   ctx.restore();
 }

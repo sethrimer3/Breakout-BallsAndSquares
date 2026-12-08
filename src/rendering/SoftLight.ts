@@ -191,21 +191,24 @@ export class SoftLightBuffer {
     const bw = this.blurCanvas.width;
     const bh = this.blurCanvas.height;
     b.setTransform(1, 0, 0, 1, 0, 0);
-    b.globalCompositeOperation = "source-over";
-    b.clearRect(0, 0, bw, bh);
     b.imageSmoothingEnabled = true;
+    b.imageSmoothingQuality = "low";
     if (supportsCanvasFilter(b) && this.opts.blur > 0) {
+      b.globalCompositeOperation = "source-over";
+      b.clearRect(0, 0, bw, bh);
       b.filter = `blur(${this.opts.blur}px)`;
       b.drawImage(this.canvas, 0, 0);
       b.filter = "none";
     } else {
-      // Fallback blur: bilinear downsample, then the upscale below re-smooths it.
+      // Fallback blur: copy-mode bilinear downsample avoids a separate clear pass.
+      b.globalCompositeOperation = "copy";
       b.drawImage(this.canvas, 0, 0, bw, bh);
     }
     target.save();
     target.globalCompositeOperation = op;
     target.globalAlpha = alpha;
     target.imageSmoothingEnabled = true;
+    target.imageSmoothingQuality = "low";
     target.drawImage(this.blurCanvas, 0, 0, bw, bh, 0, 0, this.bufW / s, this.bufH / s);
     target.restore();
   }

@@ -204,7 +204,8 @@ export class BloomRenderer {
   }
 
   private drawBulletBlooms(b: CanvasRenderingContext2D, game: Game): boolean {
-    if (game.combat.bullets.activeCount === 0) return false;
+    let remaining = game.combat.bullets.activeCount;
+    if (remaining === 0) return false;
     const cam = game.camera;
     const z = cam.zoom;
     const camX = cam.x, camY = cam.y;
@@ -214,9 +215,10 @@ export class BloomRenderer {
     const items = game.combat.bullets.items;
     let drew = false;
     let lastAlpha = 1;
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < items.length && remaining > 0; i++) {
       const bul = items[i];
       if (!bul.active) continue;
+      remaining--;
       const isRocket = bul.style === 1;
       const isSniper = bul.style === 2;
       const rad = (isRocket ? 15 : isSniper ? 11 : 8) * z;

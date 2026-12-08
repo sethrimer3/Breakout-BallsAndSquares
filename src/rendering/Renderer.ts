@@ -1248,67 +1248,81 @@ export class Renderer {
    */
   private drawBullets(): void {
     const { ctx, game } = this;
-    if (game.combat.bullets.activeCount === 0) return;
+    let remaining = game.combat.bullets.activeCount;
+    if (remaining === 0) return;
     const cam = game.camera;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
     const items = game.combat.bullets.items;
     const px = ART_PIXEL;
-    for (let i = 0; i < items.length; i++) {
+    const invPx = 1 / px;
+    const minStride = Math.ceil(1 / zoom);
+    let lastFill = "";
+    for (let i = 0; i < items.length && remaining > 0; i++) {
       const b = items[i];
       if (!b.active) continue;
-      const sx = cam.worldToScreenX(b.x);
-      const sy = cam.worldToScreenY(b.y);
+      remaining--;
       const isRocket = b.style === 1;
       const isSniper = b.style === 2;
       // Flame jets and Circuit Runner have separate renderers.
       if (b.style === 4 || b.circuit) continue;
+      const sx = (b.x - camX) * zoom + halfW;
+      const sy = (b.y - camY) * zoom + halfH;
       if (b.shard) {
         // Shuriken shard: a two-pixel steel sliver, bright at the leading point.
-        if (sx < -8 || sy < -8 || sx > cam.viewW + 8 || sy > cam.viewH + 8) continue;
-        const hx = Math.floor(b.x / px);
-        const hy = Math.floor(b.y / px);
+        if (sx < -8 || sy < -8 || sx > vw + 8 || sy > vh + 8) continue;
+        const hx = Math.floor(b.x * invPx);
+        const hy = Math.floor(b.y * invPx);
         ctx.fillStyle = "#7f8d9c";
-        this.fillArtPixel(Math.round(hx - b.dx * 1.5), Math.round(hy - b.dy * 1.5), 1);
+        fillArtPixel(ctx, cam, Math.round(hx - b.dx * 1.5), Math.round(hy - b.dy * 1.5), 1);
         ctx.fillStyle = "#f4f8fb";
-        this.fillArtPixel(hx, hy, 1);
+        lastFill = "#f4f8fb";
+        fillArtPixel(ctx, cam, hx, hy, 1);
         continue;
       }
       if (b.style === 3) {
         // The crescent has its own width-dependent bounds.
         this.drawSlash(b);
+        lastFill = "";
         continue;
       }
       const maxTracer = isSniper ? BULLET.tracerLength * 2.4 : isRocket ? BULLET.tracerLength * 2 : BULLET.tracerLength;
       const tLen = Math.min(maxTracer * b.sizeScale, b.traveled);
-      const tailX = cam.worldToScreenX(b.x - b.dx * tLen);
-      const tailY = cam.worldToScreenY(b.y - b.dy * tLen);
-      const pad = 3 * ART_PIXEL * cam.zoom * b.sizeScale + 2;
-      if (Math.max(sx, tailX) < -pad || Math.min(sx, tailX) > cam.viewW + pad ||
-          Math.max(sy, tailY) < -pad || Math.min(sy, tailY) > cam.viewH + pad) continue;
+      const tailWx = b.x - b.dx * tLen;
+      const tailWy = b.y - b.dy * tLen;
+      const tailX = (tailWx - camX) * zoom + halfW;
+      const tailY = (tailWy - camY) * zoom + halfH;
+      const pad = 3 * px * zoom * b.sizeScale + 2;
+      if (Math.max(sx, tailX) < -pad || Math.min(sx, tailX) > vw + pad ||
+          Math.max(sy, tailY) < -pad || Math.min(sy, tailY) > vh + pad) continue;
 
       // Head and tail in art-pixel grid coordinates.
-      const hx = Math.floor(b.x / px);
-      const hy = Math.floor(b.y / px);
-      const tx = Math.floor((b.x - b.dx * tLen) / px);
-      const ty = Math.floor((b.y - b.dy * tLen) / px);
+      const hx = Math.floor(b.x * invPx);
+      const hy = Math.floor(b.y * invPx);
+      const tx = Math.floor(tailWx * invPx);
+      const ty = Math.floor(tailWy * invPx);
       const steps = Math.max(Math.abs(hx - tx), Math.abs(hy - ty));
 
       if (isRocket) {
         this.drawRocket(hx, hy, tx, ty, steps, b.sizeScale);
+        lastFill = "";
         continue;
       }
 
-      ctx.fillStyle = isSniper ? "#d7fcff" : "#fff2c3";
+      const trailFill = isSniper ? "#d7fcff" : "#fff2c3";
+      if (trailFill !== lastFill) { ctx.fillStyle = trailFill; lastFill = trailFill; }
       // Skip redundant sub-pixel overdraw when zoomed out below 1x.
-      const stride = Math.max(b.sizeScale, Math.ceil(1 / cam.zoom));
+      const stride = b.sizeScale > minStride ? b.sizeScale : minStride;
       // Trail: tail (k = 0) is faint, the pixel just behind the head is brightest.
       for (let k = 0; k < steps; k += stride) {
         const t = k / steps;
         ctx.globalAlpha = 0.12 + 0.6 * t;
-        this.fillArtPixel(Math.round(tx + (hx - tx) * t), Math.round(ty + (hy - ty) * t), b.sizeScale);
+        fillArtPixel(ctx, cam, Math.round(tx + (hx - tx) * t), Math.round(ty + (hy - ty) * t), b.sizeScale);
       }
       ctx.globalAlpha = 1;
       ctx.fillStyle = "#ffffff";
-      this.fillArtPixel(hx, hy, b.sizeScale);
+      lastFill = "#ffffff";
+      fillArtPixel(ctx, cam, hx, hy, b.sizeScale);
     }
     ctx.globalAlpha = 1;
   }
@@ -1723,13 +1737,15 @@ export class Renderer {
   /** Draw equippable secondary sticky grenades (both flying and stuck to walls). */
   private drawGrenades(): void {
     const { ctx, game } = this;
-    if (game.combat.grenades.activeCount === 0) return;
+    let remaining = game.combat.grenades.activeCount;
+    if (remaining === 0) return;
     const cam = game.camera;
     const items = game.combat.grenades.items;
 
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < items.length && remaining > 0; i++) {
       const g = items[i];
       if (!g.active) continue;
+      remaining--;
 
       const sx = cam.worldToScreenX(g.x);
       const sy = cam.worldToScreenY(g.y);

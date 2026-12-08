@@ -26,6 +26,9 @@ type Ctx = CanvasRenderingContext2D;
 export function drawSpawnPortal(ctx: Ctx, cam: CameraSystem, p: SpawnPortal, time: number): void {
   const open = Math.max(0, p.openness);
   const R = (PORTAL.radius / ART_PIXEL) * open;
+  const pad = (PORTAL.radius + 8) * cam.zoom;
+  const psx = cam.worldToScreenX(p.x), psy = cam.worldToScreenY(p.y);
+  if (psx + pad < 0 || psy + pad < 0 || psx - pad > cam.viewW || psy - pad > cam.viewH) return;
   const cx = p.x / ART_PIXEL;
   const cy = p.y / ART_PIXEL;
   const span = Math.ceil(R + 4);
@@ -35,28 +38,39 @@ export function drawSpawnPortal(ctx: Ctx, cam: CameraSystem, p: SpawnPortal, tim
   const spin = time * 1.1 + p.t * (p.phase === "opening" ? 2.2 : 0.6);
   ctx.save();
   if (R >= 0.75) {
+    const outerR = R + 1;
+    const outerR2 = outerR * outerR;
+    const invR = 1 / R;
+    const invTwoPi = 1 / (Math.PI * 2);
+    const rimInner = R - 1.3;
+    let lastFill = "";
     for (let gy = gy0; gy <= gy0 + span * 2; gy++) {
+      const dy = gy + 0.5 - cy;
+      const dy2 = dy * dy;
+      if (dy2 > outerR2) continue;
       for (let gx = gx0; gx <= gx0 + span * 2; gx++) {
         const dx = gx + 0.5 - cx;
-        const dy = gy + 0.5 - cy;
-        const dist = Math.hypot(dx, dy);
-        if (dist > R + 1) continue;
+        const d2 = dx * dx + dy2;
+        if (d2 > outerR2) continue;
+        const dist = Math.sqrt(d2);
+        let fill: string;
         if (dist > R) {
-          ctx.fillStyle = OUTLINE;
-        } else if (dist > R - 1.3) {
+          fill = OUTLINE;
+        } else if (dist > rimInner) {
           // Segmented rim that rotates the other way to the swirl.
-          const seg = Math.floor(((Math.atan2(dy, dx) / (Math.PI * 2)) * 18 - spin * 2.5) % 3 + 3) % 3;
-          ctx.fillStyle = seg === 0 ? RIM_HOT : seg === 1 ? RIM : RIM_DIM;
+          const seg = Math.floor(((Math.atan2(dy, dx) * invTwoPi) * 18 - spin * 2.5) % 3 + 3) % 3;
+          fill = seg === 0 ? RIM_HOT : seg === 1 ? RIM : RIM_DIM;
         } else {
-          const d = dist / R;
-          const a = Math.atan2(dy, dx) / (Math.PI * 2);
+          const d = dist * invR;
+          const a = Math.atan2(dy, dx) * invTwoPi;
           // Three spiral arms drawn into the middle.
           const arm = 0.5 + 0.5 * Math.cos(Math.PI * 2 * (a * 3 + d * 1.6 + spin));
           const core = Math.max(0, 1 - d / 0.35);
           const b = Math.min(1, arm * (0.25 + 0.65 * d) + core * 0.9 + 0.08);
           const level = Math.max(0, Math.min(SWIRL.length - 1, Math.floor(b * (SWIRL.length - 1) + bayer(gx, gy) - 0.25)));
-          ctx.fillStyle = SWIRL[level];
+          fill = SWIRL[level];
         }
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
         fillArtPixel(ctx, cam, gx, gy);
       }
     }
