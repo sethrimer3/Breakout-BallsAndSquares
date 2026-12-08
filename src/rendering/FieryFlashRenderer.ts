@@ -72,12 +72,17 @@ function flashSeed(x: number, y: number, maxLife: number): number {
  * A single crisp hot pixel at the barrel keeps the pixel-art read.
  */
 export class FieryFlashRenderer {
-  private buffer = new SoftLightBuffer({ scale: FIERY_FLASH.bufferScale, blur: FIERY_FLASH.blur });
+  private readonly coarsePointer = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  private buffer: SoftLightBuffer;
   private hotFlame: HTMLCanvasElement;
   private emberFlame: HTMLCanvasElement;
   private glow: HTMLCanvasElement;
 
   constructor(private lightRenderer: LightRenderer) {
+    this.buffer = new SoftLightBuffer({
+      scale: this.coarsePointer?.matches ? 0.22 : FIERY_FLASH.bufferScale,
+      blur: FIERY_FLASH.blur,
+    });
     const layers = FIERY_FLASH.layers;
     this.hotFlame = bakeSoftBeam(BEAM_W, BEAM_H, BEAM_ORIGIN, BEAM_LEN * 0.8, BEAM_HALF * 0.7, HOT_FLAME, {
       layers,
@@ -100,8 +105,10 @@ export class FieryFlashRenderer {
     if (mult <= 0 || game.flashes.length === 0) return;
     const cam = game.camera;
     const zoom = cam.zoom;
+    const camX = cam.x, camY = cam.y;
     const viewW = cam.viewW;
     const viewH = cam.viewH;
+    const halfW = viewW * 0.5, halfH = viewH * 0.5;
     let g: CanvasRenderingContext2D | null = null;
 
     // Sprite pixels -> world units, so the flame's length matches FIERY_FLASH.
@@ -110,11 +117,12 @@ export class FieryFlashRenderer {
     for (const f of game.flashes) {
       const life = Math.max(0, f.life / f.maxLife);
       if (life <= 0) continue;
-      const sx = cam.worldToScreenX(f.x);
-      const sy = cam.worldToScreenY(f.y);
       const isExplosion = f.ownerId < 0;
       const reach = (isExplosion ? f.radius * FIERY_FLASH.explosionGlow : FIERY_FLASH.flameLength) * zoom;
-      if (sx + reach < 0 || sy + reach < 0 || sx - reach > viewW || sy - reach > viewH) continue;
+      const sx = (f.x - camX) * zoom + halfW;
+      if (sx + reach < 0 || sx - reach > viewW) continue;
+      const sy = (f.y - camY) * zoom + halfH;
+      if (sy + reach < 0 || sy - reach > viewH) continue;
 
       g ??= this.buffer.begin(viewW, viewH);
       g.save();

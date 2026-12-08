@@ -908,47 +908,64 @@ export class Renderer {
     const cam = game.camera;
     const w = game.world;
     const cs = w.cellSize;
-    const sz = cs * cam.zoom;
+    const zoom = cam.zoom, camX = cam.x, camY = cam.y;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const sz = cs * zoom;
+    const halfSz = sz * 0.5;
     const now = game.runStats.time;
     const dur = GROWTH.glowDuration;
+    const invDur = 1 / dur;
+    const W = w.width;
+    const health = w.health;
+    const crimsonGlow = this.sprites.crimsonGlow;
+    ctx.fillStyle = "#ff266c";
+    let drew = false;
     for (let k = 0; k < g.glowCount; k++) {
       const idx = (g.glowHead - 1 - k + GROWTH.glowCap) % GROWTH.glowCap;
       const age = now - g.glowTime[idx];
       if (age < 0 || age >= dur) continue;
       const cell = g.glowIndex[idx];
-      if (w.health[cell] === 0) continue;
-      const cx = cell % w.width;
-      const cy = Math.floor(cell / w.width);
-      const sx = cam.worldToScreenX(cx * cs);
-      const sy = cam.worldToScreenY(cy * cs);
-      if (sx + sz < 0 || sy + sz < 0 || sx > cam.viewW || sy > cam.viewH) continue;
-      const a = 1 - age / dur;
-      ctx.fillStyle = `rgba(255, 38, 108, ${a * a * 0.6})`;
+      if (health[cell] === 0) continue;
+      const cx = cell % W;
+      const cy = (cell - cx) / W;
+      const sx = (cx * cs - camX) * zoom + halfW;
+      if (sx + sz < 0 || sx > vw) continue;
+      const sy = (cy * cs - camY) * zoom + halfH;
+      if (sy + sz < 0 || sy > vh) continue;
+      const a = 1 - age * invDur;
+      ctx.globalAlpha = a * a * 0.6;
       ctx.fillRect(sx, sy, sz, sz);
       const gr = sz * (1.1 + (1 - a) * 0.5);
       ctx.globalAlpha = a * 0.28;
-      ctx.drawImage(this.sprites.crimsonGlow, sx + sz / 2 - gr, sy + sz / 2 - gr, gr * 2, gr * 2);
-      ctx.globalAlpha = 1;
+      ctx.drawImage(crimsonGlow, sx + halfSz - gr, sy + halfSz - gr, gr * 2, gr * 2);
+      drew = true;
     }
+    if (drew) ctx.globalAlpha = 1;
   }
 
   private drawCellFlashes(): void {
     const { ctx, game } = this;
+    if (game.cellFlashes.length === 0) return;
     const cam = game.camera;
     const cs = game.world.cellSize;
-    const sz = cs * cam.zoom;
-    const vw = cam.viewW;
-    const vh = cam.viewH;
+    const zoom = cam.zoom, camX = cam.x, camY = cam.y;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const sz = cs * zoom;
+    let lastFill = "";
+    let drew = false;
     for (const f of game.cellFlashes) {
-      const sx = cam.worldToScreenX(f.cx * cs);
-      const sy = cam.worldToScreenY(f.cy * cs);
-      if (sx + sz < 0 || sy + sz < 0 || sx > vw || sy > vh) continue;
+      const sx = (f.cx * cs - camX) * zoom + halfW;
+      if (sx + sz < 0 || sx > vw) continue;
+      const sy = (f.cy * cs - camY) * zoom + halfH;
+      if (sy + sz < 0 || sy > vh) continue;
       const a = Math.max(0, f.life / f.maxLife);
-      ctx.fillStyle = f.destroyed
-        ? `rgba(255, 195, 115, ${a * 0.42})`
-        : `rgba(255, 225, 165, ${a * 0.52})`;
+      const fill = f.destroyed ? "#ffc373" : "#ffe1a5";
+      if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+      ctx.globalAlpha = f.destroyed ? a * 0.42 : a * 0.52;
       ctx.fillRect(sx, sy, sz, sz);
+      drew = true;
     }
+    if (drew) ctx.globalAlpha = 1;
   }
 
   /**
@@ -956,29 +973,38 @@ export class Renderer {
    */
   private drawDoorFlashes(): void {
     const { ctx, game } = this;
+    if (game.doorFlashes.length === 0) return;
     const cam = game.camera;
     const cs = game.world.cellSize;
-    const sz = cs * cam.zoom;
-    if (game.doorFlashes.length === 0) return;
+    const zoom = cam.zoom, camX = cam.x, camY = cam.y;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const sz = cs * zoom;
+    const halo = sz * 0.6;
+    const haloSz = sz + halo * 2;
+    let drew = false;
     for (const f of game.doorFlashes) {
       if (f.delay > 0) continue;
+      const sx = (f.cx * cs - camX) * zoom + halfW;
+      if (sx + sz < 0 || sx > vw) continue;
+      const sy = (f.cy * cs - camY) * zoom + halfH;
+      if (sy + sz < 0 || sy > vh) continue;
       const progress = 1 - Math.max(0, f.life / f.maxLife); // 0 -> 1
       // Soft gentle pulse: rises softly, then fades away smoothly
       const glow = Math.sin(progress * Math.PI);
-      const sx = cam.worldToScreenX(f.cx * cs);
-      const sy = cam.worldToScreenY(f.cy * cs);
-      if (sx + sz < 0 || sy + sz < 0 || sx > cam.viewW || sy > cam.viewH) continue;
       const paint = TIER_PAINT[f.tier] ?? TIER_PAINT[1];
 
       // Soft outer ambient aura
-      const halo = sz * 0.6;
-      ctx.fillStyle = `rgba(${paint[0]}, ${paint[1]}, ${paint[2]}, ${glow * 0.28})`;
-      ctx.fillRect(sx - halo, sy - halo, sz + halo * 2, sz + halo * 2);
+      ctx.fillStyle = `rgb(${paint[0]},${paint[1]},${paint[2]})`;
+      ctx.globalAlpha = glow * 0.28;
+      ctx.fillRect(sx - halo, sy - halo, haloSz, haloSz);
 
       // Warm bright inner core flash
-      ctx.fillStyle = `rgba(255, 248, 220, ${glow * 0.65})`;
+      ctx.fillStyle = "#fff8dc";
+      ctx.globalAlpha = glow * 0.65;
       ctx.fillRect(sx, sy, sz, sz);
+      drew = true;
     }
+    if (drew) ctx.globalAlpha = 1;
   }
 
   /** Draw a pixel-art soldier sprite centred on a screen point (nearest-neighbour, pixel-snapped). */
@@ -1355,12 +1381,22 @@ export class Renderer {
     const gx1 = Math.floor((b.x + reach) / ART_PIXEL);
     const gy0 = Math.floor((b.y - reach) / ART_PIXEL);
     const gy1 = Math.floor((b.y + reach) / ART_PIXEL);
+    const streakCol = b.gale ? "#96ffdc" : "#5adcff";
+    let lastFill = "";
+    let lastAlpha = -1;
+    const plot = (gx: number, gy: number, fill: string, a: number): void => {
+      if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+      if (a !== lastAlpha) { ctx.globalAlpha = a; lastAlpha = a; }
+      fillArtPixel(ctx, cam, gx, gy);
+    };
     for (let gy = gy0; gy <= gy1; gy++) {
+      const dy = (gy + 0.5) * ART_PIXEL - b.y;
+      const dyCos = dy * cos;
+      const dySin = dy * sin;
       for (let gx = gx0; gx <= gx1; gx++) {
         const dx = (gx + 0.5) * ART_PIXEL - b.x;
-        const dy = (gy + 0.5) * ART_PIXEL - b.y;
-        const u = dx * cos + dy * sin;
-        const v = -dx * sin + dy * cos;
+        const u = dx * cos + dySin;
+        const v = -dx * sin + dyCos;
         if (Math.abs(v) > tipY + 1) continue;
         if (sweepEased < 1) {
           const arcPos = ((v * swingDir) / tipY + 1) * 0.5;
@@ -1370,35 +1406,29 @@ export class Renderer {
         const xi = curveX(v, tipX, innerC, tipY);
         if (u <= xo && u >= xi) {
           if (u > xo - 0.9 * lineHalf(v, tipX, outerC, tipY) * 2) {
-            ctx.fillStyle = "#ffffff";
-            ctx.globalAlpha = alpha;
+            plot(gx, gy, "#ffffff", alpha);
           } else {
             const depth = (u - xi) / Math.max(1e-4, xo - xi);
-            ctx.fillStyle = depth > 0.45 ? blade : bladeDim;
-            ctx.globalAlpha = alpha * 0.9;
+            plot(gx, gy, depth > 0.45 ? blade : bladeDim, alpha * 0.9);
           }
-          fillArtPixel(ctx, cam, gx, gy);
           continue;
         }
         // Trailing air-cut streaks behind the blade.
         let streak = false;
-        for (const [x0, c, h] of streaks) {
-          const xs = curveX(v, x0, c, h);
-          if (xs === xs && Math.abs(u - xs) <= lineHalf(v, x0, c, h)) { streak = true; break; }
+        for (let si = 0; si < streaks.length; si++) {
+          const st = streaks[si];
+          const xs = curveX(v, st[0], st[1], st[2]);
+          if (xs === xs && Math.abs(u - xs) <= lineHalf(v, st[0], st[1], st[2])) { streak = true; break; }
         }
         if (streak) {
-          ctx.fillStyle = b.gale ? "#96ffdc" : "#5adcff";
-          ctx.globalAlpha = alpha * 0.45;
-          fillArtPixel(ctx, cam, gx, gy);
+          plot(gx, gy, streakCol, alpha * 0.45);
           continue;
         }
         // Sparse dithered aura just around the crescent.
         const xa = curveX(v, tipX - 2, bulge * 1.25, tipY);
         const xai = curveX(v, tipX - 2, bulge * 0.1, tipY);
         if (u <= xa && u >= xai && bayer(gx, gy) < 0.5) {
-          ctx.fillStyle = "#38d6ff";
-          ctx.globalAlpha = alpha * 0.35;
-          fillArtPixel(ctx, cam, gx, gy);
+          plot(gx, gy, "#38d6ff", alpha * 0.35);
         }
       }
     }

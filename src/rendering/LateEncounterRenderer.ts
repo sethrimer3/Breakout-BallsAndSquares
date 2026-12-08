@@ -1,5 +1,6 @@
 import type { CameraSystem } from "../systems/CameraSystem";
 import type { Encounter } from "../systems/LateEncounters";
+import { PixelBatch } from "./CreatureRenderer";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -8,80 +9,6 @@ interface BossCollapse {
   y: number;
   t: number;
   duration: number;
-}
-
-/** Collects one frame's 1-unit world pixels, then draws them as crisp world-aligned squares. */
-class PixelBatch {
-  private xs: number[] = [];
-  private ys: number[] = [];
-  private cs: string[] = [];
-
-  put(x: number, y: number, c: string): void {
-    this.xs.push(Math.floor(x));
-    this.ys.push(Math.floor(y));
-    this.cs.push(c);
-  }
-
-  /** Filled disc of radius `r` centered at `(x, y)`, shaded by `shade(dx, dy, edge)`. */
-  disc(x: number, y: number, r: number, shade: (dx: number, dy: number, edge: boolean) => string): void {
-    const R = Math.ceil(r);
-    const r2 = r * r;
-    for (let dy = -R; dy <= R; dy++) {
-      for (let dx = -R; dx <= R; dx++) {
-        const d2 = (dx + 0.5) ** 2 + (dy + 0.5) ** 2;
-        if (d2 > r2) continue;
-        const edge = d2 > (r - 1) * (r - 1);
-        this.put(x + dx, y + dy, shade(dx, dy, edge));
-      }
-    }
-  }
-
-  /** One-pixel Bresenham line between two world-unit points. */
-  line(x0: number, y0: number, x1: number, y1: number, c: string): void {
-    let ax = Math.floor(x0);
-    let ay = Math.floor(y0);
-    const bx = Math.floor(x1);
-    const by = Math.floor(y1);
-    const dx = Math.abs(bx - ax);
-    const dy = -Math.abs(by - ay);
-    const sx = ax < bx ? 1 : -1;
-    const sy = ay < by ? 1 : -1;
-    let err = dx + dy;
-    for (let guard = 0; guard < 64; guard++) {
-      this.put(ax, ay, c);
-      if (ax === bx && ay === by) break;
-      const e2 = 2 * err;
-      if (e2 >= dy) {
-        err += dy;
-        ax += sx;
-      }
-      if (e2 <= dx) {
-        err += dx;
-        ay += sy;
-      }
-    }
-  }
-
-  flush(ctx: Ctx, cam: CameraSystem): void {
-    const size = Math.max(1, Math.ceil(cam.zoom));
-    let last = "";
-    for (let i = 0; i < this.xs.length; i++) {
-      const c = this.cs[i];
-      if (c !== last) {
-        ctx.fillStyle = c;
-        last = c;
-      }
-      ctx.fillRect(
-        Math.floor(cam.worldToScreenX(this.xs[i])),
-        Math.floor(cam.worldToScreenY(this.ys[i])),
-        size,
-        size,
-      );
-    }
-    this.xs.length = 0;
-    this.ys.length = 0;
-    this.cs.length = 0;
-  }
 }
 
 type TierPal = readonly [string, string, string, string, string];
@@ -125,6 +52,7 @@ export class LateEncounterRenderer {
     cellSize: number,
     time: number,
   ): void {
+    if (actors.length === 0 && shots.length === 0 && this.collapses.length === 0) return;
     const margin = 36;
     const x0 = cam.screenToWorldX(0) - margin;
     const y0 = cam.screenToWorldY(0) - margin;
