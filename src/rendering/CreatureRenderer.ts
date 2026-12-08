@@ -70,20 +70,24 @@ export class PixelBatch {
   get count(): number { return this.xs.length; }
 
   flush(ctx: Ctx, cam: CameraSystem): void {
+    const n = this.xs.length;
+    if (n === 0) return;
     const z = cam.zoom;
+    const camX = cam.x, camY = cam.y, halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
     const size = Math.max(1, Math.ceil(z));
+    const xs = this.xs, ys = this.ys, cs = this.cs;
     let last = "";
-    for (let i = 0; i < this.xs.length; i++) {
-      const c = this.cs[i];
+    for (let i = 0; i < n; i++) {
+      const c = cs[i];
       if (c !== last) {
         ctx.fillStyle = c;
         last = c;
       }
-      ctx.fillRect(Math.floor(cam.worldToScreenX(this.xs[i])), Math.floor(cam.worldToScreenY(this.ys[i])), size, size);
+      ctx.fillRect(Math.floor((xs[i] - camX) * z + halfW), Math.floor((ys[i] - camY) * z + halfH), size, size);
     }
-    this.xs.length = 0;
-    this.ys.length = 0;
-    this.cs.length = 0;
+    xs.length = 0;
+    ys.length = 0;
+    cs.length = 0;
   }
 }
 
@@ -92,6 +96,7 @@ export class CreatureRenderer {
   private glow = new PixelBatch();
 
   draw(ctx: Ctx, cam: CameraSystem, sys: CreatureSystem, time: number): void {
+    if (sys.flowers.length === 0 && sys.worms.length === 0 && sys.specimens.length === 0 && sys.spores.length === 0) return;
     const margin = 24;
     const x0 = cam.screenToWorldX(0) - margin;
     const y0 = cam.screenToWorldY(0) - margin;

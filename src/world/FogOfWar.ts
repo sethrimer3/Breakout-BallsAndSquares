@@ -11,6 +11,28 @@ export interface SightQuery {
   subSolidAt?(sx: number, sy: number): boolean;
   /** Optional terrain change listener so ConnectedAir only re-floods on geometry changes. */
   addListener?(fn: (cx: number, cy: number, kind: string) => void): void;
+  /** Optional direct backing arrays (present on `PixelWorld`) for fast inlined queries. */
+  readonly health?: Uint32Array;
+  readonly subHealth?: Uint32Array;
+  readonly subWidth?: number;
+  readonly subHeight?: number;
+}
+
+/** Cached `[cos0, sin0, cos1, sin1, ...]` unit-circle tables keyed by ray count. */
+const RAY_TRIG_CACHE = new Map<number, Float64Array>();
+function rayTrigTable(rays: number): Float64Array {
+  let table = RAY_TRIG_CACHE.get(rays);
+  if (!table) {
+    table = new Float64Array(rays * 2);
+    const step = (Math.PI * 2) / rays;
+    for (let k = 0; k < rays; k++) {
+      const a = k * step;
+      table[k * 2] = Math.cos(a);
+      table[k * 2 + 1] = Math.sin(a);
+    }
+    if (RAY_TRIG_CACHE.size < 64) RAY_TRIG_CACHE.set(rays, table);
+  }
+  return table;
 }
 
 /** Something that sees: a soldier, a turret, or the spawn room. */
@@ -196,8 +218,10 @@ export class FogOfWar {
 
   /** Trace sight rays from `src`, stamping every tile they cross (walls included). */
   private trace(src: SightSource, rays: number): void {
-    const { world, tw, tileCells, seenStamp, srcStamp, stamp } = this;
+    const { world, tw, th, tileCells, seenStamp, srcStamp, revealBoost, blockActive, activeBlocks, blockCols, stamp } = this;
     const cs = world.cellSize;
+    const wW = world.width;
+    const wH = world.height;
     const cx0 = src.x / cs;
     const cy0 = src.y / cs;
     const r = src.radiusCells;
@@ -208,26 +232,43 @@ export class FogOfWar {
     const ts = this.tileSize;
     const stx = Math.floor(src.x / ts);
     const sty = Math.floor(src.y / ts);
-    if (stx >= 0 && sty >= 0 && stx < tw && sty < this.th) {
-      seenStamp[sty * tw + stx] = stamp;
-      srcStamp[sty * tw + stx] = stamp;
-      this.revealBoost[sty * tw + stx] = 1;
-      this.wakeBlock(stx, sty);
+    let activeCount = this.activeBlockCount;
+    if (stx >= 0 && sty >= 0 && stx < tw && sty < th) {
+      const si = sty * tw + stx;
+      seenStamp[si] = stamp;
+      srcStamp[si] = stamp;
+      revealBoost[si] = 1;
+      const b = (sty >> 3) * blockCols + (stx >> 3);
+      if (!blockActive[b]) {
+        blockActive[b] = 1;
+        activeBlocks[activeCount++] = b;
+      }
     }
     const pad = Math.ceil(maxRadius / tileCells) + 2;
     this.grow(stx - pad, sty - pad, stx + pad, sty + pad);
     const step = 0.5;
+    const invStep = 2;
+    const invTileCells = 1 / tileCells;
     const sub = world.subSolidAt;
+    const health = world.health;
+    const subHealth = world.subHealth;
+    const subW = world.subWidth ?? 0;
+    const subH = world.subHeight ?? 0;
+    const fastSub = Boolean(sub && health && subHealth && subW > 0 && subH > 0);
     const wallDepth = src.airSeed !== false ? this.wallPenetrationCells : 0;
+    const trig = rayTrigTable(rays);
+    const fwdSightDelta = FOG.forwardSightMult - 1;
+    const fwdRevealDelta = FOG.forwardRevealMult - 1;
     for (let k = 0; k < rays; k++) {
-      const a = (k / rays) * Math.PI * 2;
-      const dx = Math.cos(a) * step;
-      const dy = Math.sin(a) * step;
+      const ux = trig[k * 2];
+      const uy = trig[k * 2 + 1];
+      const dx = ux * step;
+      const dy = uy * step;
       // A broad, smoothly tapered lobe rather than a hard flashlight cone.
-      const alignment = Math.max(0, (dx * forwardX + dy * forwardY) / step);
+      const alignment = directional ? Math.max(0, ux * forwardX + uy * forwardY) : 0;
       const forward = alignment * alignment;
-      const steps = Math.ceil(r * (1 + (FOG.forwardSightMult - 1) * forward) / step);
-      const boost = 1 + (FOG.forwardRevealMult - 1) * forward;
+      const steps = Math.ceil(r * (1 + fwdSightDelta * forward) * invStep);
+      const boost = 1 + fwdRevealDelta * forward;
       let px = cx0;
       let py = cy0;
       let lastTile = -1;
@@ -238,16 +279,31 @@ export class FogOfWar {
         py += dy;
         const cx = Math.floor(px);
         const cy = Math.floor(py);
-        if (cx < 0 || cy < 0 || cx >= world.width || cy >= world.height) break;
-        const solid = sub ? sub.call(world, Math.floor(px * 2), Math.floor(py * 2)) : world.solidAt(cx, cy);
+        if ((cx >>> 0) >= wW || (cy >>> 0) >= wH) break;
+        let solid: boolean;
+        if (fastSub) {
+          if (health![cy * wW + cx] > 0) {
+            solid = true;
+          } else {
+            const sx = Math.floor(px * 2);
+            const sy = Math.floor(py * 2);
+            solid = (sx >>> 0) >= subW || (sy >>> 0) >= subH || subHealth![sy * subW + sx] > 0;
+          }
+        } else {
+          solid = sub ? sub.call(world, Math.floor(px * 2), Math.floor(py * 2)) : world.solidAt(cx, cy);
+        }
         if (!solid && inWall) break;
-        const tx = Math.floor(cx / tileCells);
-        const ty = Math.floor(cy / tileCells);
+        const tx = (cx * invTileCells) | 0;
+        const ty = (cy * invTileCells) | 0;
         const ti = ty * tw + tx;
         if (ti !== lastTile) {
-          this.revealBoost[ti] = seenStamp[ti] === stamp ? Math.max(this.revealBoost[ti], boost) : boost;
+          revealBoost[ti] = seenStamp[ti] === stamp ? (revealBoost[ti] > boost ? revealBoost[ti] : boost) : boost;
           seenStamp[ti] = stamp;
-          this.wakeBlock(tx, ty);
+          const b = (ty >> 3) * blockCols + (tx >> 3);
+          if (!blockActive[b]) {
+            blockActive[b] = 1;
+            activeBlocks[activeCount++] = b;
+          }
           lastTile = ti;
         }
         if (solid) {
@@ -258,6 +314,7 @@ export class FogOfWar {
         }
       }
     }
+    this.activeBlockCount = activeCount;
   }
 
   /** Advance the fog by `dt` seconds with this frame's sight sources. */

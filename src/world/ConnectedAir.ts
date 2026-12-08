@@ -71,25 +71,54 @@ export class ConnectedAir {
     this.tiles.length = 0;
     this.marked.fill(0);
     if (++this.stamp === 0xffffffff) { this.visited.fill(0); this.stamp = 1; }
-    const { width, height, visited, queue, stamp, scale, world } = this;
+    const { width, height, visited, queue, marked, tiles, stamp, scale, world } = this;
     const tw = Math.ceil(world.width / this.tileCells);
     const fineTile = this.tileCells * scale;
+    const invFineTile = 1 / fineTile;
+    const wW = world.width;
+    const health = world.health;
+    const subHealth = world.subHealth;
+    const fastSub = Boolean(scale === 2 && health && subHealth && world.subWidth === width && world.subHeight === height);
     let head = 0, tail = 0;
-    const enter = (x: number, y: number): void => {
-      if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const isSolid = (x: number, y: number, idx: number): boolean =>
+      fastSub
+        ? health![(y >> 1) * wW + (x >> 1)] > 0 || subHealth![idx] > 0
+        : world.subSolidAt ? world.subSolidAt(x, y) : world.solidAt(x, y);
+    const seedScale = scale / world.cellSize;
+    for (let k = 0; k < sources.length; k++) {
+      const s = sources[k];
+      if (!s.airSeed) continue;
+      const x = Math.floor(s.x * seedScale);
+      const y = Math.floor(s.y * seedScale);
+      if ((x >>> 0) >= width || (y >>> 0) >= height) continue;
       const i = y * width + x;
-      if (visited[i] === stamp) return;
+      if (visited[i] === stamp) continue;
       visited[i] = stamp;
-      if (world.subSolidAt ? world.subSolidAt(x, y) : world.solidAt(x, y)) return;
-      queue[tail++] = i;
-    };
-    for (const s of sources) if (s.airSeed) enter(Math.floor(s.x / world.cellSize * scale), Math.floor(s.y / world.cellSize * scale));
+      if (!isSolid(x, y, i)) queue[tail++] = i;
+    }
+    const maxX = width - 1;
+    const maxY = height - 1;
     while (head < tail) {
       const i = queue[head++];
       const x = i % width, y = (i - x) / width;
-      const tile = Math.floor(y / fineTile) * tw + Math.floor(x / fineTile);
-      if (!this.marked[tile]) { this.marked[tile] = 1; this.tiles.push(tile); }
-      enter(x - 1, y); enter(x + 1, y); enter(x, y - 1); enter(x, y + 1);
+      const tile = ((y * invFineTile) | 0) * tw + ((x * invFineTile) | 0);
+      if (!marked[tile]) { marked[tile] = 1; tiles.push(tile); }
+      if (x > 0) {
+        const ni = i - 1;
+        if (visited[ni] !== stamp) { visited[ni] = stamp; if (!isSolid(x - 1, y, ni)) queue[tail++] = ni; }
+      }
+      if (x < maxX) {
+        const ni = i + 1;
+        if (visited[ni] !== stamp) { visited[ni] = stamp; if (!isSolid(x + 1, y, ni)) queue[tail++] = ni; }
+      }
+      if (y > 0) {
+        const ni = i - width;
+        if (visited[ni] !== stamp) { visited[ni] = stamp; if (!isSolid(x, y - 1, ni)) queue[tail++] = ni; }
+      }
+      if (y < maxY) {
+        const ni = i + width;
+        if (visited[ni] !== stamp) { visited[ni] = stamp; if (!isSolid(x, y + 1, ni)) queue[tail++] = ni; }
+      }
     }
     this.rebuiltLastUpdate = true;
     this.visitedLastUpdate = tail;

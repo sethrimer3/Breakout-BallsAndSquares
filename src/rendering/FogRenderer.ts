@@ -54,7 +54,14 @@ export class FogRenderer {
       let i = y * tw + tx0;
       let p = i * 4 + 3;
       for (let x = 0; x < w; x++, i++, p += 4) {
-        const alpha = fogAlpha(light[i]);
+        const l = light[i];
+        let alpha: number;
+        if (l >= 1) alpha = 0;
+        else if (l <= 0) alpha = 255;
+        else {
+          const d = 1 - l;
+          alpha = Math.round(255 * d * d * (3 - 2 * d));
+        }
         if (alpha > 0) anyFog = true;
         if (px[p] === alpha) continue;
         px[p] = alpha;

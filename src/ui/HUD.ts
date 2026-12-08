@@ -45,10 +45,23 @@ export class HUD {
   private lineBtn: HTMLButtonElement;
   private triangleBtn: HTMLButtonElement;
   private abilityBar: HTMLDivElement;
-  private abilityBtns = new Map<number, { btn: HTMLButtonElement; fgPath: SVGPathElement | null; valEl: HTMLElement | null }>();
+  private abilityBtns = new Map<number, {
+    btn: HTMLButtonElement;
+    fgPath: SVGPathElement | null;
+    valEl: HTMLElement | null;
+    lastOffset: string;
+    lastVal: string;
+    lastTitle: string;
+  }>();
   private lastUpdate = 0;
   private lastStatsHtml = "";
   private lastGrowthClass = "";
+  private lastGrowthFill = "";
+  private lastGrowthSurge = "";
+  private lastGrowthRate = "";
+  private lastGrowthStage = "";
+  private lastFieldText: Record<string, string> = {};
+  private lastLaunchCount = "";
   /** Updated only after HUD layout/viewport changes, never queried during canvas drawing. */
   readonly soldierIndicatorLayout: {left:number;right:number;top:number;bottom:number;obstacles:IndicatorRect[]} = {left:20,right:Infinity,top:20,bottom:Infinity,obstacles:[]};
 
@@ -104,7 +117,7 @@ export class HUD {
         // Header readouts are bare values; the icon carries the meaning.
         box.className = `hp-hv hud-${key}`;
         l.innerHTML = sprite(icon, { color, scale: 1 });
-        box.title = key === "area" ? "World · Zone tier" : label;
+        box.title = key === "area" ? "World · Zone tier" : key === "speedrun" ? "Total active run time" : label;
         headFields.append(box);
       } else bar.append(box);
       this.fields[key] = v;
@@ -251,6 +264,12 @@ export class HUD {
     window.addEventListener("resize",()=>requestAnimationFrame(refresh));
   }
 
+  private setField(key: string, value: string): void {
+    if (this.lastFieldText[key] === value) return;
+    this.lastFieldText[key] = value;
+    this.fields[key].textContent = value;
+  }
+
   /**
    * Infiltrate: the meter shows how close the Blight wall is behind the squad
    * and how fast it is coming. There is no portal, so the launch button hides.
@@ -264,19 +283,21 @@ export class HUD {
     const gap = Number.isFinite(back) ? Math.max(0, back - inf.meanFront()) : 0;
     const danger = Math.max(0, Math.min(1, 1 - gap / 30));
     const grace = Math.max(0, game.stats.blightGraceSeconds - game.runStats.time);
-    this.growthFillEl.style.width = `${(danger * 100).toFixed(1)}%`;
-    this.growthSurgeEl.style.width = "0%";
+    const fillW = `${(danger * 100).toFixed(1)}%`;
+    if (fillW !== this.lastGrowthFill) { this.growthFillEl.style.width = fillW; this.lastGrowthFill = fillW; }
+    if (this.lastGrowthSurge !== "0%") { this.growthSurgeEl.style.width = "0%"; this.lastGrowthSurge = "0%"; }
     let stageClass = "stage-creeping", stageLabel = `WALL ${Math.round(gap)}m BEHIND`;
     if (grace > 0) { stageClass = "stage-dormant"; stageLabel = `GRACE ${grace.toFixed(0)}S`; }
     else if (danger > 0.8) { stageClass = "stage-critical"; stageLabel = "WALL CLOSING IN!"; }
     else if (danger > 0.5) stageClass = "stage-surging";
-    this.growthRateEl.textContent = `${game.wallSpeed.toFixed(1)} /S`;
+    const rateText = `${game.wallSpeed.toFixed(1)} /S`;
+    if (rateText !== this.lastGrowthRate) { this.growthRateEl.textContent = rateText; this.lastGrowthRate = rateText; }
     const growthClass = `growth-meter ${stageClass}`;
     if (growthClass !== this.lastGrowthClass) {
       this.growthMeterEl.className = growthClass;
       this.lastGrowthClass = growthClass;
     }
-    this.growthStageEl.textContent = stageLabel;
+    if (stageLabel !== this.lastGrowthStage) { this.growthStageEl.textContent = stageLabel; this.lastGrowthStage = stageLabel; }
   }
 
   /** Escape: the Blight growth-rate meter, filling toward OVERDRIVE. */
@@ -291,33 +312,36 @@ export class HUD {
     const logNorm = (v: number, max: number): number =>
       v <= 0 ? 0 : Math.min(1, Math.log(1 + v * 1.8) / Math.log(1 + max * 1.8));
     const norm = overdrive ? logNorm(game.growth.wallRate, GROWTH.maxRate) : logNorm(rate, GROWTH.overdriveRate);
-    const pct = (norm * 100).toFixed(1);
-    this.growthFillEl.style.width = `${pct}%`;
-    this.growthSurgeEl.style.width = overdrive ? `${pct}%` : "0%";
+    const fillW = `${(norm * 100).toFixed(1)}%`;
+    const surgeW = overdrive ? fillW : "0%";
+    if (fillW !== this.lastGrowthFill) { this.growthFillEl.style.width = fillW; this.lastGrowthFill = fillW; }
+    if (surgeW !== this.lastGrowthSurge) { this.growthSurgeEl.style.width = surgeW; this.lastGrowthSurge = surgeW; }
 
     let stageClass = "stage-dormant";
     let stageLabel = "DORMANT";
+    let rateText = "0.0 /S";
     if (overdrive) {
       stageClass = "stage-overdrive";
       stageLabel = "OVERDRIVE!!!";
-      this.growthRateEl.textContent = `WALLS ${game.growth.wallRate.toFixed(1)} /S`;
+      rateText = `WALLS ${game.growth.wallRate.toFixed(1)} /S`;
     } else if (rate <= 0) {
       stageClass = "stage-dormant";
       stageLabel = graceRem > 0 ? `GRACE ${graceRem.toFixed(0)}S` : "DORMANT";
-      this.growthRateEl.textContent = `0.0 /S`;
+      rateText = "0.0 /S";
     } else if (rate < 3) {
       stageClass = "stage-creeping";
       stageLabel = "CREEPING";
-      this.growthRateEl.textContent = `${rate.toFixed(1)} /S`;
+      rateText = `${rate.toFixed(1)} /S`;
     } else if (rate < 18) {
       stageClass = "stage-surging";
       stageLabel = "SURGING!";
-      this.growthRateEl.textContent = `${rate.toFixed(1)} /S`;
+      rateText = `${rate.toFixed(1)} /S`;
     } else {
       stageClass = "stage-critical";
       stageLabel = "CRITICAL!!";
-      this.growthRateEl.textContent = `${rate.toFixed(1)} /S`;
+      rateText = `${rate.toFixed(1)} /S`;
     }
+    if (rateText !== this.lastGrowthRate) { this.growthRateEl.textContent = rateText; this.lastGrowthRate = rateText; }
     if (overdrive && !this.wasOverdrive) {
       // Restart the burst animation each time overdrive begins.
       this.growthMeterEl.classList.remove("od-burst");
@@ -330,8 +354,7 @@ export class HUD {
       this.growthMeterEl.className = growthClass;
       this.lastGrowthClass = growthClass;
     }
-    this.growthStageEl.textContent = stageLabel;
-
+    if (stageLabel !== this.lastGrowthStage) { this.growthStageEl.textContent = stageLabel; this.lastGrowthStage = stageLabel; }
   }
 
   update(game: Game, now: number, force = false): void {
@@ -339,53 +362,63 @@ export class HUD {
     this.lastUpdate = now;
     this.deploymentGuide.classList.toggle("hidden", !game.canPlaceSoldier() || !!game.infiltrate);
     const s = game.runStats;
-    const alive = game.soldiers.filter((x) => x.alive).length;
-    this.fields.time.textContent = fmtTime(s.time);
-    this.boxes.speedrun.classList.toggle("hidden", !game.save.data.speedrun.enabled);
-    this.fields.speedrun.textContent = formatSpeedrunTime(game.save.data.speedrun.elapsedMs);
-    this.boxes.speedrun.title = "Total active run time";
-    this.fields.pixels.textContent = s.pixelsDestroyed.toLocaleString();
-    this.fields.currency.textContent = s.currency.toLocaleString();
+    let alive = 0;
+    for (let i = 0; i < game.soldiers.length; i++) if (game.soldiers[i].alive) alive++;
+    this.setField("time", fmtTime(s.time));
+    const showSpeedrun = game.save.data.speedrun.enabled;
+    this.boxes.speedrun.classList.toggle("hidden", !showSpeedrun);
+    if (showSpeedrun) this.setField("speedrun", formatSpeedrunTime(game.save.data.speedrun.elapsedMs));
+    this.setField("pixels", s.pixelsDestroyed.toLocaleString());
+    this.setField("currency", s.currency.toLocaleString());
 
     const totalCrystals = game.crystals + s.crystals;
     const focus = game.getCommander();
     const wx = focus?.x ?? game.world.roomCenterX, wy = focus?.y ?? game.world.roomCenterY;
     const tierHere = game.world.fillTierAt(Math.floor(wx / game.world.cellSize), Math.floor(wy / game.world.cellSize));
-    this.fields.area.textContent = game.infiltrate ? `INFILTRATE · Z${tierHere}` : `W${game.labDef.id} · Z${tierHere}`;
+    this.setField("area", game.infiltrate ? `INFILTRATE · Z${tierHere}` : `W${game.labDef.id} · Z${tierHere}`);
     const showCrystals = totalCrystals > 0 || s.maxDepth >= TERRAIN.zone2Depth || game.bests.depth >= TERRAIN.zone2Depth;
     this.boxes.crystals.classList.toggle("hidden", !showCrystals);
-    this.fields.crystals.textContent = `${s.crystals} (${game.crystals})`;
+    if (showCrystals) this.setField("crystals", `${s.crystals} (${game.crystals})`);
 
     const showGreen = game.greenCrystals + s.greenCrystals > 0 || s.maxDepth >= TERRAIN.zone3Depth || game.bests.depth >= TERRAIN.zone3Depth;
     this.boxes.greenCrystals.classList.toggle("hidden", !showGreen);
-    this.fields.greenCrystals.textContent = `${s.greenCrystals} (${game.greenCrystals})`;
-    this.boxes.essence.classList.toggle("hidden", game.essence + s.essence <= 0);
-    this.boxes.biomass.classList.toggle("hidden", game.biomass + s.biomass <= 0);
-    this.fields.biomass.textContent = `${s.biomass} (${game.biomass})`;
-    this.fields.exotic.textContent = String(game.save.data.exoticMatter);
-    this.boxes.exotic.classList.toggle("hidden", game.save.data.exoticMatter === 0);
-    this.fields.essence.textContent = `${s.essence} (${game.essence})`;
+    if (showGreen) this.setField("greenCrystals", `${s.greenCrystals} (${game.greenCrystals})`);
+    const showEssence = game.essence + s.essence > 0;
+    this.boxes.essence.classList.toggle("hidden", !showEssence);
+    if (showEssence) this.setField("essence", `${s.essence} (${game.essence})`);
+    const showBiomass = game.biomass + s.biomass > 0;
+    this.boxes.biomass.classList.toggle("hidden", !showBiomass);
+    if (showBiomass) this.setField("biomass", `${s.biomass} (${game.biomass})`);
+    const showExotic = game.save.data.exoticMatter !== 0;
+    this.boxes.exotic.classList.toggle("hidden", !showExotic);
+    if (showExotic) this.setField("exotic", String(game.save.data.exoticMatter));
 
-    this.fields.bank.textContent = game.bank.toLocaleString();
-    this.fields.depth.textContent = `${s.maxDepth}`;
+    this.setField("bank", game.bank.toLocaleString());
+    this.setField("depth", `${s.maxDepth}`);
     const inf = game.infiltrate;
     this.boxes.milestone.classList.toggle("hidden", !inf);
     if (inf) {
       const next = nextInfiltrateMilestone(inf.leadDistance, game.save.data.infiltrateClaims);
       const access = next && INFILTRATE_CHECKPOINTS.find((cp) => cp.id === next.id);
       const cells = next ? `${Math.ceil(next.distance - inf.leadDistance)} CELLS` : "—";
-      this.fields.milestone.textContent = access ? `T${access.tier} DOOR · ${cells}` : cells;
+      this.setField("milestone", access ? `T${access.tier} DOOR · ${cells}` : cells);
     }
-    this.fields.soldiers.textContent = `${alive} / +${game.reserves}`;
+    this.setField("soldiers", `${alive} / +${game.reserves}`);
 
-    this.growthMeterEl.style.display = game.labDef.framework && !game.infiltrate ? "none" : "";
+    const hideGrowth = game.labDef.framework && !game.infiltrate;
+    const growthDisplay = hideGrowth ? "none" : "";
+    if (this.growthMeterEl.style.display !== growthDisplay) this.growthMeterEl.style.display = growthDisplay;
     if (game.infiltrate) this.updateWallMeter(game);
     else if (!game.labDef.framework) this.updateGrowthMeter(game);
 
     // Reserve launch button on the right side.
     if (game.reserves > 0 && game.canDeploy && !game.runOver && !game.infiltrate) {
       this.launchBtn.classList.remove("hidden");
-      this.launchCountEl.textContent = `${game.reserves}`;
+      const countText = `${game.reserves}`;
+      if (countText !== this.lastLaunchCount) {
+        this.launchCountEl.textContent = countText;
+        this.lastLaunchCount = countText;
+      }
     } else {
       this.launchBtn.classList.add("hidden");
     }
@@ -463,10 +496,15 @@ export class HUD {
             this.update(game, performance.now(), true);
           });
           this.abilityBar.append(btn);
+          const fgPath = btn.querySelector(".ability-outline-fg") as SVGPathElement | null;
+          if (fgPath) fgPath.style.strokeDasharray = "165.25";
           entry = {
             btn,
-            fgPath: btn.querySelector(".ability-outline-fg") as SVGPathElement | null,
+            fgPath,
             valEl: btn.querySelector(".ability-val") as HTMLElement | null,
+            lastOffset: "",
+            lastVal: "",
+            lastTitle: "",
           };
           this.abilityBtns.set(soldier.id, entry);
         }
@@ -475,17 +513,27 @@ export class HUD {
         const isReady = pct >= 1;
         entry.btn.classList.toggle("ready", isReady);
         entry.btn.classList.toggle("not-ready", !isReady);
-        entry.btn.title = isReady
+        const title = isReady
           ? `Secondary Ready: Tap to activate (Hotkey: G)`
           : `Secondary Charging: ${soldier.secondaryEnergy.toFixed(1)} / ${req} Energy`;
+        if (title !== entry.lastTitle) {
+          entry.btn.title = title;
+          entry.lastTitle = title;
+        }
 
         if (entry.fgPath) {
-          const perimeter = 165.25;
-          entry.fgPath.style.strokeDasharray = `${perimeter}`;
-          entry.fgPath.style.strokeDashoffset = `${perimeter * (1 - pct)}`;
+          const offset = `${(165.25 * (1 - pct)).toFixed(2)}`;
+          if (offset !== entry.lastOffset) {
+            entry.fgPath.style.strokeDashoffset = offset;
+            entry.lastOffset = offset;
+          }
         }
         if (entry.valEl) {
-          entry.valEl.textContent = isReady ? "READY" : `${Math.floor(soldier.secondaryEnergy)}/${req}`;
+          const val = isReady ? "READY" : `${Math.floor(soldier.secondaryEnergy)}/${req}`;
+          if (val !== entry.lastVal) {
+            entry.valEl.textContent = val;
+            entry.lastVal = val;
+          }
         }
       }
     }
