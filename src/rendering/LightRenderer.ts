@@ -151,7 +151,8 @@ export class LightRenderer {
   private fixtureView: readonly number[] | null = null;
   private fixtureViewChanged = true;
   private readonly fixturePaths = new WeakMap<Float32Array, {
-    count: number; screen: Path2D; x: number; y: number; zoom: number; w: number; h: number;
+    count: number; screen: Path2D; grad: CanvasGradient | null; kind: number;
+    x: number; y: number; zoom: number; w: number; h: number;
   }>();
 
   /** One pixel per world cell: light added to wall cells this frame. */
@@ -219,11 +220,17 @@ export class LightRenderer {
     const lmDpr = this.lightDensity(dpr);
     const lmW = lmDpr === dpr ? devW : Math.max(1, Math.round(cam.viewW * lmDpr));
     const lmH = lmDpr === dpr ? devH : Math.max(1, Math.round(cam.viewH * lmDpr));
-    for (const c of [this.lmCanvas, this.layerCanvas, this.maskCanvas, this.maskBackCanvas]) {
-      if (c && (c.width !== lmW || c.height !== lmH)) {
-        c.width = lmW;
-        c.height = lmH;
-      }
+    if (this.lmCanvas.width !== lmW || this.lmCanvas.height !== lmH) {
+      this.lmCanvas.width = lmW; this.lmCanvas.height = lmH;
+    }
+    if (this.layerCanvas.width !== lmW || this.layerCanvas.height !== lmH) {
+      this.layerCanvas.width = lmW; this.layerCanvas.height = lmH;
+    }
+    if (this.maskCanvas.width !== lmW || this.maskCanvas.height !== lmH) {
+      this.maskCanvas.width = lmW; this.maskCanvas.height = lmH;
+    }
+    if (this.maskBackCanvas && (this.maskBackCanvas.width !== lmW || this.maskBackCanvas.height !== lmH)) {
+      this.maskBackCanvas.width = lmW; this.maskBackCanvas.height = lmH;
     }
 
     const [ar, ag, ab] = worldAtmosphere(game.world, cam.x, cam.y)?.ambient ?? game.world.ambientRgb ?? LIGHT.ambientRgb;
@@ -343,11 +350,10 @@ export class LightRenderer {
       const sx = cam.worldToScreenX(l.x);
       const sy = cam.worldToScreenY(l.y);
       const rad = l.radius * cam.zoom;
-      if (sx + rad < -2 || sy + rad < -2 || sx - rad > viewW + 2 || sy - rad > viewH + 2) continue;
+      if (rad <= 0 || sx + rad < -2 || sy + rad < -2 || sx - rad > viewW + 2 || sy - rad > viewH + 2) continue;
       if (l.polyCount >= 3) {
         this.tracePolygonPath(air, game, l.poly, l.polyCount);
-        air.fillStyle = gradientFor(air, sx, sy, rad, l.warm ? FIRE_STOPS : l.soldier ? SOLDIER_AMBIENT_STOPS : SOFT_STOPS, l.strength);
-        air.fill();
+        fillTracedGradient(air, lmDpr, sx, sy, rad, l.warm ? FIRE_STOPS : l.soldier ? SOLDIER_AMBIENT_STOPS : SOFT_STOPS, l.strength);
       } else {
         // Past the shadow budget, or inside new terrain: air only (masked below).
         air.globalAlpha = l.strength;
@@ -365,11 +371,10 @@ export class LightRenderer {
         const sx = cam.worldToScreenX(fl.x);
         const sy = cam.worldToScreenY(fl.y);
         const rad = fl.radius * cam.zoom;
-        if (sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
-          if (fl.hasPolygon) {
+        if (rad <= 0 || sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
+        if (fl.hasPolygon) {
           this.tracePolygonPath(air, game, fl.poly, fl.polyCount);
-          air.fillStyle = gradientFor(air, sx, sy, rad, flashStops, intensity);
-          air.fill();
+          fillTracedGradient(air, lmDpr, sx, sy, rad, flashStops, intensity);
         } else {
           // Fallback cheap glow when over the shadow-light budget.
           air.globalAlpha = intensity * 0.65;
@@ -387,18 +392,26 @@ export class LightRenderer {
       const sx = cam.worldToScreenX(f.x);
       const sy = cam.worldToScreenY(f.y);
       const rad = f.radius * cam.zoom;
-      if (sx + rad < 0 || sy + rad < 0 || sx - rad > viewW + 0 || sy - rad > viewH + 0) continue;
+      if (rad <= 0 || sx + rad < 0 || sy + rad < 0 || sx - rad > viewW + 0 || sy - rad > viewH + 0) continue;
       if (fog && !fogRegionVisible(fog, f.x - f.radius, f.y - f.radius, f.x + f.radius, f.y + f.radius)) continue;
       const level = game.terrain.lightLevel(f.light, now);
       if (level <= 0.02) continue;
+      const pIdx = panelIndex(f.light.kind);
       // Moving views keep the original path submission: rebuilding hundreds of
       // cached screen paths every frame allocates more than it saves.
-      let path: Path2D | undefined;
-      if (this.fixtureViewChanged) this.tracePolygonPath(air, game, f.poly, f.polyCount);
-      else path = this.fixturePath(game, f.poly, f.polyCount);
-      air.fillStyle = gradientFor(air, sx, sy, rad, PANEL_STOPS[panelIndex(f.light.kind)], level);
-      if (path) air.fill(path);
-      else air.fill();
+      if (this.fixtureViewChanged) {
+        this.tracePolygonPath(air, game, f.poly, f.polyCount);
+        fillTracedGradient(air, lmDpr, sx, sy, rad, PANEL_STOPS[pIdx], level);
+      } else {
+        const entry = this.fixturePath(air, game, f.poly, f.polyCount, sx, sy, rad, pIdx);
+        if (level <= 1 && entry.grad) {
+          air.globalAlpha = level;
+          air.fillStyle = entry.grad;
+        } else {
+          air.fillStyle = gradientFor(air, sx, sy, rad, PANEL_STOPS[pIdx], level);
+        }
+        air.fill(entry.screen);
+      }
     }
     g.globalAlpha = 1;
     if (this.softShadows) this.softener.soften(g, lmW, lmH);
@@ -438,10 +451,10 @@ export class LightRenderer {
     }
 
     // The lab's own ceiling panels and Blight glows, kept inside their rooms.
-    game.terrain.drawRoomLight(g, cam, performance.now() / 1000, game.lighting.fixtures, fog);
+    game.terrain.drawRoomLight(g, cam, now, game.lighting.fixtures, fog);
 
     // 4) Light on walls, whole cells at a time.
-    const wallsLit = this.updateWallLight(game);
+    const wallsLit = this.updateWallLight(game, now);
     if (wallsLit) game.terrain.drawCellOverlay(g, cam, this.wallCanvas, this.wallChunks);
 
     // 5) Multiply lightmap over the albedo scene -> unlit areas become dark,
@@ -464,12 +477,11 @@ export class LightRenderer {
         const sx = cam.worldToScreenX(fl.x);
         const sy = cam.worldToScreenY(fl.y);
         const rad = fl.radius * cam.zoom;
-        if (sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
+        if (rad <= 0 || sx + rad < 0 || sy + rad < 0 || sx - rad > viewW || sy - rad > viewH) continue;
         scatter ??= this.beginLayer(lmW, lmH, lmDpr);
         this.layerRegion.include(sx, sy, rad);
         this.tracePolygonPath(scatter, game, fl.poly, fl.polyCount);
-        scatter.fillStyle = gradientFor(scatter, sx, sy, rad, scatterStops, intensity);
-        scatter.fill();
+        fillTracedGradient(scatter, lmDpr, sx, sy, rad, scatterStops, intensity);
       }
     }
     if (scatter) {
@@ -546,7 +558,7 @@ export class LightRenderer {
   }
 
   /** Accumulate this frame's light per wall cell. Returns true if any cell is lit. */
-  private updateWallLight(game: Game): boolean {
+  private updateWallLight(game: Game, now: number): boolean {
     const world = game.world;
     if (!this.wallImage) {
       this.wallImage = new ImageData(world.width, world.height);
@@ -586,7 +598,6 @@ export class LightRenderer {
       const l = lighting.softLights[i];
       this.addWallLight(game, l.lit, l.x, l.y, l.radius, l.strength, l.warm ? FIRE_LUT : l.soldier ? SOLDIER_LUT : SOFT_LUT);
     }
-    const now = performance.now() / 1000;
     const cam = game.camera;
     const vx0 = cam.screenToWorldX(0), vy0 = cam.screenToWorldY(0);
     const vx1 = cam.screenToWorldX(cam.viewW), vy1 = cam.screenToWorldY(cam.viewH);
@@ -633,13 +644,24 @@ export class LightRenderer {
     lut: Float32Array,
     fixedFixture = false,
   ): void {
+    const count = lit.count;
+    if (count === 0) return;
     const data = this.wallImage!.data;
     const W = game.world.width;
     const cs = game.world.cellSize;
-    const offsets = fixedFixture ? this.fixtureFalloff.get(lit,x,y,radius,W,cs,LUT_STEPS) : null;
+    const halfCs = cs * 0.5;
+    const r2 = radius * radius;
+    const invRadius = 1 / radius;
+    const chunks = game.terrain.chunks;
+    const chunkSize = chunks.chunkSize;
+    const cols = chunks.cols;
+    const wallChunks = this.wallChunks;
+    const offsets = fixedFixture ? this.fixtureFalloff.get(lit, x, y, radius, W, cs, LUT_STEPS) : null;
+    const cells = lit.cells;
     const weights = lit.weights;
-    for (let i = 0; i < lit.count; i++) {
-      const cell = lit.cells[i];
+    let dx0 = this.dirtyX0, dy0 = this.dirtyY0, dx1 = this.dirtyX1, dy1 = this.dirtyY1;
+    for (let i = 0; i < count; i++) {
+      const cell = cells[i];
       const cx = cell % W;
       const cy = (cell - cx) / W;
       let e: number;
@@ -647,9 +669,11 @@ export class LightRenderer {
         e = offsets[i];
         if (e < 0) continue;
       } else {
-        const t = Math.hypot((cx + 0.5) * cs - x, (cy + 0.5) * cs - y) / radius;
-        if (t >= 1) continue;
-        e = Math.floor(t * LUT_STEPS) * 3;
+        const ddx = cx * cs + halfCs - x;
+        const ddy = cy * cs + halfCs - y;
+        const d2 = ddx * ddx + ddy * ddy;
+        if (d2 >= r2) continue;
+        e = ((Math.sqrt(d2) * invRadius * LUT_STEPS) | 0) * 3;
       }
       const w = weights ? weights[i] * strength : strength;
       const p = cell * 4;
@@ -657,34 +681,54 @@ export class LightRenderer {
       data[p + 1] += lut[e + 1] * w;
       data[p + 2] += lut[e + 2] * w;
       data[p + 3] = 255;
-      const chunks = game.terrain.chunks;
-      this.wallChunks[Math.floor(cy / chunks.chunkSize) * chunks.cols + Math.floor(cx / chunks.chunkSize)] = 1;
-      if (cx < this.dirtyX0) this.dirtyX0 = cx;
-      if (cx > this.dirtyX1) this.dirtyX1 = cx;
-      if (cy < this.dirtyY0) this.dirtyY0 = cy;
-      if (cy > this.dirtyY1) this.dirtyY1 = cy;
+      wallChunks[((cy / chunkSize) | 0) * cols + ((cx / chunkSize) | 0)] = 1;
+      if (cx < dx0) dx0 = cx;
+      if (cx > dx1) dx1 = cx;
+      if (cy < dy0) dy0 = cy;
+      if (cy > dy1) dy1 = cy;
     }
+    this.dirtyX0 = dx0;
+    this.dirtyY0 = dy0;
+    this.dirtyX1 = dx1;
+    this.dirtyY1 = dy1;
   }
 
   /** Fixtures receive a fresh polygon array on every shadow retrace. */
-  private fixturePath(game: Game, poly: Float32Array, count: number): Path2D {
+  private fixturePath(
+    g: CanvasRenderingContext2D,
+    game: Game,
+    poly: Float32Array,
+    count: number,
+    sx: number,
+    sy: number,
+    rad: number,
+    kind: number,
+  ): { screen: Path2D; grad: CanvasGradient | null } {
     const cam = game.camera;
     let cached = this.fixturePaths.get(poly);
     if (!cached || cached.count !== count) {
-      cached = { count, screen: new Path2D(), x: NaN, y: NaN, zoom: NaN, w: NaN, h: NaN };
+      cached = { count, screen: new Path2D(), grad: null, kind: -1, x: NaN, y: NaN, zoom: NaN, w: NaN, h: NaN };
       this.fixturePaths.set(poly, cached);
     }
     if (cached.x !== cam.x || cached.y !== cam.y || cached.zoom !== cam.zoom || cached.w !== cam.viewW || cached.h !== cam.viewH) {
       const screen = new Path2D();
       // Match the original subtraction-before-multiplication exactly. Native
       // transforms of world-space paths can change fractional-zoom edge pixels.
-      screen.moveTo(cam.worldToScreenX(poly[0]), cam.worldToScreenY(poly[1]));
-      for (let i = 1; i < count; i++) screen.lineTo(cam.worldToScreenX(poly[i * 2]), cam.worldToScreenY(poly[i * 2 + 1]));
+      const camX = cam.x, camY = cam.y, zoom = cam.zoom, halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
+      screen.moveTo((poly[0] - camX) * zoom + halfW, (poly[1] - camY) * zoom + halfH);
+      for (let i = 1; i < count; i++) {
+        screen.lineTo((poly[i * 2] - camX) * zoom + halfW, (poly[i * 2 + 1] - camY) * zoom + halfH);
+      }
       screen.closePath();
       cached.screen = screen;
+      cached.grad = buildUnitGradient(g, sx, sy, rad, PANEL_STOPS[kind]);
+      cached.kind = kind;
       cached.x = cam.x; cached.y = cam.y; cached.zoom = cam.zoom; cached.w = cam.viewW; cached.h = cam.viewH;
+    } else if (cached.kind !== kind || !cached.grad) {
+      cached.grad = buildUnitGradient(g, sx, sy, rad, PANEL_STOPS[kind]);
+      cached.kind = kind;
     }
-    return cached.screen;
+    return cached;
   }
 
   tracePolygonPath(
@@ -694,10 +738,11 @@ export class LightRenderer {
     count: number,
   ): void {
     const cam = game.camera;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom, halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
     g.beginPath();
-    g.moveTo(cam.worldToScreenX(poly[0]), cam.worldToScreenY(poly[1]));
+    g.moveTo((poly[0] - camX) * zoom + halfW, (poly[1] - camY) * zoom + halfH);
     for (let i = 1; i < count; i++) {
-      g.lineTo(cam.worldToScreenX(poly[i * 2]), cam.worldToScreenY(poly[i * 2 + 1]));
+      g.lineTo((poly[i * 2] - camX) * zoom + halfW, (poly[i * 2 + 1] - camY) * zoom + halfH);
     }
     g.closePath();
   }
@@ -711,6 +756,62 @@ function unitStops(stops: readonly Stop[]): readonly [number, string][] {
     UNIT_STOP_CSS.set(stops, cached);
   }
   return cached;
+}
+
+function buildUnitGradient(
+  g: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  stops: readonly Stop[],
+): CanvasGradient {
+  const grad = g.createRadialGradient(x, y, 0, x, y, radius);
+  const pre = unitStops(stops);
+  for (let i = 0; i < pre.length; i++) grad.addColorStop(pre[i][0], pre[i][1]);
+  return grad;
+}
+
+const UNIT_GRADIENTS = new WeakMap<CanvasRenderingContext2D, WeakMap<readonly Stop[], CanvasGradient>>();
+function unitGradient(g: CanvasRenderingContext2D, stops: readonly Stop[]): CanvasGradient {
+  let byStop = UNIT_GRADIENTS.get(g);
+  if (!byStop) {
+    byStop = new WeakMap();
+    UNIT_GRADIENTS.set(g, byStop);
+  }
+  let grad = byStop.get(stops);
+  if (!grad) {
+    grad = buildUnitGradient(g, 0, 0, 1, stops);
+    byStop.set(stops, grad);
+  }
+  return grad;
+}
+
+/**
+ * Fill the already-traced current path with a radial gradient centered at (x, y)
+ * of radius `radius`. For strength <= 1, reuses a cached unit gradient transformed
+ * into place via `setTransform` (leaving the already-traced path untouched),
+ * avoiding per-light `createRadialGradient` + `addColorStop` allocations.
+ */
+function fillTracedGradient(
+  g: CanvasRenderingContext2D,
+  dpr: number,
+  x: number,
+  y: number,
+  radius: number,
+  stops: readonly Stop[],
+  strength: number,
+): void {
+  if (strength <= 1) {
+    g.globalAlpha = strength;
+    g.fillStyle = unitGradient(g, stops);
+    const s = dpr * radius;
+    g.setTransform(s, 0, 0, s, x * dpr, y * dpr);
+    g.fill();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  } else {
+    g.fillStyle = gradientFor(g, x, y, radius, stops, strength);
+    g.fill();
+  }
 }
 
 function gradientFor(

@@ -46,26 +46,33 @@ export class FireRenderer {
     if (fire.count === 0) return;
     const vw = cam.viewW;
     const vh = cam.viewH;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const halfW = vw * 0.5, halfH = vh * 0.5;
+    let lastFill = "";
     for (let i = 0; i < fire.count; i++) {
       const kind = fire.kind[i];
       if (kind === FKind.Smoke) continue;
-      const sx = cam.worldToScreenX(fire.x[i]);
-      const sy = cam.worldToScreenY(fire.y[i]);
-      const pad = Math.max(8, 2 * ART_PIXEL * cam.zoom * fire.sizeScale[i]);
-      if (sx < -pad || sy < -pad || sx > vw + pad || sy > vh + pad) continue;
+      const fx = fire.x[i], fy = fire.y[i];
+      const sx = (fx - camX) * zoom + halfW;
+      const pad = Math.max(8, 2 * ART_PIXEL * zoom * fire.sizeScale[i]);
+      if (sx < -pad || sx > vw + pad) continue;
+      const sy = (fy - camY) * zoom + halfH;
+      if (sy < -pad || sy > vh + pad) continue;
       const age = 1 - fire.life[i] / fire.maxLife[i];
-      const gx = Math.floor(fire.x[i] / ART_PIXEL);
-      const gy = Math.floor(fire.y[i] / ART_PIXEL);
+      const gx = Math.floor(fx / ART_PIXEL);
+      const gy = Math.floor(fy / ART_PIXEL);
       if (kind === FKind.Ember) {
         ctx.globalAlpha = Math.min(1, (1 - age) * 1.6) * (0.6 + 0.4 * flicker(now * 3, i));
-        ctx.fillStyle = age < 0.5 ? FLAME_RAMP[1] : FLAME_RAMP[2];
+        const fill = age < 0.5 ? FLAME_RAMP[1] : FLAME_RAMP[2];
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
         this.pixel(ctx, cam, gx, gy, 1);
         continue;
       }
       const temp = fire.heat[i] * (1 - age * 0.95);
       let c = 0;
       while (temp < FLAME_STEPS[c]) c++;
-      ctx.fillStyle = FLAME_RAMP[c];
+      const fill = FLAME_RAMP[c];
+      if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
       ctx.globalAlpha = Math.min(1, (1 - age) * 2.2) * 0.85;
       // Young, hot flames are chunkier; they thin to single pixels as they cool.
       this.pixel(ctx, cam, gx, gy, (temp > 0.55 ? 2 : 1) * fire.sizeScale[i]);
@@ -85,6 +92,9 @@ export class FireRenderer {
     const y0 = cam.screenToWorldY(0) - ss;
     const x1 = cam.screenToWorldX(cam.viewW) + ss;
     const y1 = cam.screenToWorldY(cam.viewH) + ss;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const halfW = cam.viewW * 0.5, halfH = cam.viewH * 0.5;
+    let lastFill = "";
     for (let k = 0; k < fire.burnCount; k++) {
       const si = fire.burning[k];
       const sx = si % sw;
@@ -103,12 +113,13 @@ export class FireRenderer {
         const heat = life * (f - 0.72) * 3.2 * (ty ? 1 : 0.8);
         if (heat <= 0.05) continue;
         ctx.globalAlpha = Math.min(0.9, heat);
-        ctx.fillStyle = heat > 0.6 ? "#ff8a24" : heat > 0.3 ? "#d8481a" : "#86200c";
-        const ax = cam.worldToScreenX(wx + tx * half);
-        const ay = cam.worldToScreenY(wy + ty * half);
-        const bx = cam.worldToScreenX(wx + (tx + 1) * half);
-        const by = cam.worldToScreenY(wy + (ty + 1) * half);
-        ctx.fillRect(Math.round(ax), Math.round(ay), Math.max(1, Math.round(bx) - Math.round(ax)), Math.max(1, Math.round(by) - Math.round(ay)));
+        const fill = heat > 0.6 ? "#ff8a24" : heat > 0.3 ? "#d8481a" : "#86200c";
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+        const ax = Math.round((wx + tx * half - camX) * zoom + halfW);
+        const ay = Math.round((wy + ty * half - camY) * zoom + halfH);
+        const bx = Math.round((wx + (tx + 1) * half - camX) * zoom + halfW);
+        const by = Math.round((wy + (ty + 1) * half - camY) * zoom + halfH);
+        ctx.fillRect(ax, ay, Math.max(1, bx - ax), Math.max(1, by - ay));
       }
     }
   }

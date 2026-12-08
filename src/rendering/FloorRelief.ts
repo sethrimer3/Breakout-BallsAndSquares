@@ -61,8 +61,12 @@ const FIXED_MARGIN = 0.35;
  */
 const FADE_TEXELS = 100_000;
 const MAX_TEXELS = 150_000;
+const FADE_TEXELS_MOBILE = 60_000;
+const MAX_TEXELS_MOBILE = 90_000;
 /** Cap on moving lights a frame, by shadow ray quality. */
 const LIGHT_BUDGET: Record<LightQuality, number> = { high: 96, medium: 56, low: 24 };
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const LIT_RGB_32 = LIT_RGB[0] | (LIT_RGB[1] << 8) | (LIT_RGB[2] << 16);
 
 /** Falloff over the slant to the light, by squared distance (as a share of the reach squared). */
 const LUT_SIZE = 1024;
@@ -203,13 +207,14 @@ export function addReliefLight(
   const x0 = Math.max(0, Math.floor(lx - r - fx0)), x1 = Math.min(fw, Math.ceil(lx + r - fx0));
   const y0 = Math.max(0, Math.floor(ly - r - fy0)), y1 = Math.min(fh, Math.ceil(ly + r - fy0));
   const inv = 1 / r, wrap = RELIEF_PERIOD - 1;
+  const texMask = TEX - 1;
   for (let y = y0; y < y1; y++) {
     const ty = y + fy0;
     const dy = (ly - ty - 0.5) * inv;
     const dy2 = dy * dy;
     if (dy2 >= 1) continue;
     const row = (ty & wrap) * RELIEF_PERIOD;
-    const matRow = ((ty / TEX) | 0) * matW;
+    const matRow = (ty >> 2) * matW;
     const out = y * fw;
     // Clip away the corners of the light's bounding box. Rounding outwards
     // keeps the original squared-distance test authoritative at the edge.
@@ -219,8 +224,8 @@ export function addReliefLight(
     // Floor type is constant across TEX texels. Skip the whole run under rock.
     for (let start = left; start < right;) {
       const tx0 = start + fx0;
-      const material = mat ? mat[matRow + ((tx0 / TEX) | 0)] : 0;
-      const end = mat ? Math.min(right, start + TEX - (tx0 & (TEX - 1))) : right;
+      const material = mat ? mat[matRow + (tx0 >> 2)] : 0;
+      const end = mat ? Math.min(right, start + TEX - (tx0 & texMask)) : right;
       if (!mat || material) {
         const slopeRow = material * TILE_SIZE + row;
         for (let x = start; x < end; x++) {
@@ -242,9 +247,12 @@ export function addReliefLight(
 interface ReliefLight { x: number; y: number; r: number; k: number }
 
 export class FloorRelief {
+  private readonly coarsePointer = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
   private slopes: { gx: Float32Array; gy: Float32Array } | null = null;
   private canvas: HTMLCanvasElement | null = null;
+  private canvasCtx: CanvasRenderingContext2D | null = null;
   private image: ImageData | null = null;
+  private data32: Uint32Array | null = null;
   private field = new Float32Array(0);
   private lights: ReliefLight[] = Array.from({ length: LIGHT_BUDGET.high }, () => ({ x: 0, y: 0, r: 0, k: 0 }));
   /** The steady ceiling panels' relief over a padded box round the view, in floor texels. */
@@ -253,8 +261,13 @@ export class FloorRelief {
     /** The floors' version it was built on, and when. */
     floors: number; built: number;
   } | null = null;
-  /** Whether a lit steady panel reaches the view this frame. */
+  /** Whether a lit steady panel reaches the view this frame, and its clamped texel bounds. */
   private fixedLit = false;
+  private fixedVisX0 = 0;
+  private fixedVisY0 = 0;
+  private fixedVisX1 = 0;
+  private fixedVisY1 = 0;
+  private lastStaticKey = "";
   private readonly steadyLights: number[] = [];
   private fixedCandidates: readonly number[] = [];
   private fixedCandidateCount = 0;
@@ -318,6 +331,7 @@ export class FloorRelief {
     const lit = this.steadyLights;
     lit.length = 0;
     this.fixedLit = false;
+    let fvx0 = tx1, fvy0 = ty1, fvx1 = tx0, fvy1 = ty0;
     for (const i of this.fixedCandidates) {
       const fx = fixtures[i];
       if (!fx || !steadyKind(fx.light.kind)) continue;
@@ -326,8 +340,22 @@ export class FloorRelief {
       if (game.terrain.lightLevel(fx.light, now) <= 0.02) continue;
       lit.push(i);
       key = (Math.imul(key, 31) + i + 1) | 0;
-      if (cx + R >= tx0 && cy + R >= ty0 && cx - R <= tx1 && cy - R <= ty1) this.fixedLit = true;
+      if (cx + R >= tx0 && cy + R >= ty0 && cx - R <= tx1 && cy - R <= ty1) {
+        this.fixedLit = true;
+        const px0 = Math.max(tx0, Math.floor(cx - R));
+        const py0 = Math.max(ty0, Math.floor(cy - R));
+        const px1 = Math.min(tx1, Math.ceil(cx + R));
+        const py1 = Math.min(ty1, Math.ceil(cy + R));
+        if (px0 < fvx0) fvx0 = px0;
+        if (py0 < fvy0) fvy0 = py0;
+        if (px1 > fvx1) fvx1 = px1;
+        if (py1 > fvy1) fvy1 = py1;
+      }
     }
+    this.fixedVisX0 = fvx0;
+    this.fixedVisY0 = fvy0;
+    this.fixedVisX1 = fvx1;
+    this.fixedVisY1 = fvy1;
     // Dug-out floors change the slopes under the panels too, but at most
     // twice a second, so a firefight doesn't rebuild the field every frame.
     const floors = game.terrain.floorVersion;
@@ -361,8 +389,11 @@ export class FloorRelief {
     const vt1 = Math.min(world.width * TEX, Math.ceil(vx1 / unit)), vu1 = Math.min(world.height * TEX, Math.ceil(vy1 / unit));
     if (vt1 <= vt0 || vu1 <= vu0) return;
     const viewTexels = (vx1 - vx0) * (vy1 - vy0) / (unit * unit);
-    if (viewTexels >= MAX_TEXELS) return;
-    const fade = Math.min(1, (MAX_TEXELS - viewTexels) / (MAX_TEXELS - FADE_TEXELS));
+    const mobile = this.coarsePointer?.matches ?? false;
+    const maxTexels = mobile ? MAX_TEXELS_MOBILE : MAX_TEXELS;
+    const fadeTexels = mobile ? FADE_TEXELS_MOBILE : FADE_TEXELS;
+    if (viewTexels >= maxTexels) return;
+    const fade = Math.min(1, (maxTexels - viewTexels) / (maxTexels - fadeTexels));
     this.slopes ??= floorSlopeTiles();
     const { gx, gy } = this.slopes;
     const now = performance.now() / 1000;
@@ -370,25 +401,53 @@ export class FloorRelief {
     this.syncFixed(game, now, vt0, vu0, vt1, vu1, unit);
     if (n === 0 && !this.fixedLit) return;
 
-    // The lit part of the view, in floor texels (the whole view under a panel).
-    let tx0 = vt0, ty0 = vu0, tx1 = vt1, ty1 = vu1;
-    if (!this.fixedLit) {
+    // Tighten to the union of lit steady panels and moving lights, clamped to view.
+    let tx0 = this.fixedLit ? this.fixedVisX0 : vt1;
+    let ty0 = this.fixedLit ? this.fixedVisY0 : vu1;
+    let tx1 = this.fixedLit ? this.fixedVisX1 : vt0;
+    let ty1 = this.fixedLit ? this.fixedVisY1 : vu0;
+    if (n > 0) {
       let lx0 = Infinity, ly0 = Infinity, lx1 = -Infinity, ly1 = -Infinity;
       for (let i = 0; i < n; i++) {
         const l = this.lights[i];
-        lx0 = Math.min(lx0, l.x - l.r); ly0 = Math.min(ly0, l.y - l.r);
-        lx1 = Math.max(lx1, l.x + l.r); ly1 = Math.max(ly1, l.y + l.r);
+        if (l.x - l.r < lx0) lx0 = l.x - l.r;
+        if (l.y - l.r < ly0) ly0 = l.y - l.r;
+        if (l.x + l.r > lx1) lx1 = l.x + l.r;
+        if (l.y + l.r > ly1) ly1 = l.y + l.r;
       }
-      tx0 = Math.max(vt0, Math.floor(lx0 / unit)); ty0 = Math.max(vu0, Math.floor(ly0 / unit));
-      tx1 = Math.min(vt1, Math.ceil(lx1 / unit)); ty1 = Math.min(vu1, Math.ceil(ly1 / unit));
+      const mx0 = Math.max(vt0, Math.floor(lx0 / unit));
+      const my0 = Math.max(vu0, Math.floor(ly0 / unit));
+      const mx1 = Math.min(vt1, Math.ceil(lx1 / unit));
+      const my1 = Math.min(vu1, Math.ceil(ly1 / unit));
+      if (mx0 < tx0) tx0 = mx0;
+      if (my0 < ty0) ty0 = my0;
+      if (mx1 > tx1) tx1 = mx1;
+      if (my1 > ty1) ty1 = my1;
     }
     const w = tx1 - tx0, h = ty1 - ty0;
     if (w <= 0 || h <= 0) return;
 
+    // If only cached steady panels are active and nothing changed, reuse the uploaded canvas directly.
+    const fixed = this.fixedLit ? this.fixed! : null;
+    const staticKey = n === 0 && fixed
+      ? `${fixed.key}:${fixed.built}:${fixed.floors}:${tx0}:${ty0}:${tx1}:${ty1}:${Math.round(fade * 1000)}`
+      : "";
+    if (staticKey && staticKey === this.lastStaticKey && this.canvas) {
+      const sx0 = Math.round(cam.worldToScreenX(tx0 * unit)), sy0 = Math.round(cam.worldToScreenY(ty0 * unit));
+      const sx1 = Math.round(cam.worldToScreenX(tx1 * unit)), sy1 = Math.round(cam.worldToScreenY(ty1 * unit));
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.drawImage(this.canvas, 0, 0, w, h, sx0, sy0, sx1 - sx0, sy1 - sy0);
+      ctx.restore();
+      return;
+    }
+    this.lastStaticKey = staticKey;
+
     // The field: the cached panels, then this frame's moving lights.
     if (this.field.length < w * h) this.field = new Float32Array(Math.ceil(w * h * 1.25));
     const field = this.field;
-    const fixed = this.fixedLit ? this.fixed! : null;
     if (fixed) {
       const fw = fixed.x1 - fixed.x0;
       for (let y = 0; y < h; y++) {
@@ -405,34 +464,68 @@ export class FloorRelief {
     // toward the highlight, faces turned away toward black.
     if (!this.image || this.image.width < w || this.image.height < h) {
       this.image = new ImageData(Math.max(w, this.image?.width ?? 0), Math.max(h, this.image?.height ?? 0));
+      this.data32 = LITTLE_ENDIAN ? new Uint32Array(this.image.data.buffer) : null;
       this.canvas ??= document.createElement("canvas");
       this.canvas.width = this.image.width;
       this.canvas.height = this.image.height;
+      this.canvasCtx = this.canvas.getContext("2d")!;
     }
-    const img = this.image, data = img.data, iw = img.width;
+    const img = this.image, iw = img.width;
     const W = world.width;
     const litA = LIT * 255 * fade, shadeA = SHADE * 255 * fade;
-    for (let y = 0; y < h; y++) {
-      const row = (((y + ty0) / TEX) | 0) * W;
-      let p = y * iw * 4;
-      const f = y * w;
-      for (let x = 0; x < w; x++, p += 4) {
-        const v = field[f + x];
-        if ((v < 0.01 && v > -0.01) || mats[row + (((x + tx0) / TEX) | 0)] === 0) {
-          data[p + 3] = 0;
-          continue;
+    const data32 = this.data32;
+    const texMask = TEX - 1;
+    if (data32) {
+      for (let y = 0; y < h; y++) {
+        const row = ((y + ty0) >> 2) * W;
+        const pRow = y * iw;
+        const fRow = y * w;
+        for (let start = 0; start < w;) {
+          const txStart = start + tx0;
+          const end = Math.min(w, start + TEX - (txStart & texMask));
+          if (mats[row + (txStart >> 2)] === 0) {
+            for (let x = start; x < end; x++) data32[pRow + x] = 0;
+          } else {
+            for (let x = start; x < end; x++) {
+              const v = field[fRow + x];
+              if (v >= 0.01) {
+                const a = v * litA;
+                data32[pRow + x] = LIT_RGB_32 | ((a >= 255 ? 255 : (a + 0.5) | 0) << 24);
+              } else if (v <= -0.01) {
+                const a = -v * shadeA;
+                data32[pRow + x] = (a >= 255 ? 255 : (a + 0.5) | 0) << 24;
+              } else {
+                data32[pRow + x] = 0;
+              }
+            }
+          }
+          start = end;
         }
-        if (v > 0) {
-          data[p] = LIT_RGB[0]; data[p + 1] = LIT_RGB[1]; data[p + 2] = LIT_RGB[2];
-          data[p + 3] = v * litA; // clamped by the typed array
-        } else {
-          data[p] = data[p + 1] = data[p + 2] = 0;
-          data[p + 3] = -v * shadeA;
+      }
+    } else {
+      const data = img.data;
+      for (let y = 0; y < h; y++) {
+        const row = ((y + ty0) >> 2) * W;
+        let p = y * iw * 4;
+        const f = y * w;
+        for (let x = 0; x < w; x++, p += 4) {
+          const v = field[f + x];
+          if ((v < 0.01 && v > -0.01) || mats[row + ((x + tx0) >> 2)] === 0) {
+            data[p + 3] = 0;
+            continue;
+          }
+          if (v > 0) {
+            data[p] = LIT_RGB[0]; data[p + 1] = LIT_RGB[1]; data[p + 2] = LIT_RGB[2];
+            data[p + 3] = v * litA;
+          } else {
+            data[p] = data[p + 1] = data[p + 2] = 0;
+            data[p + 3] = -v * shadeA;
+          }
         }
       }
     }
     const canvas = this.canvas!;
-    canvas.getContext("2d")!.putImageData(img, 0, 0, 0, 0, w, h);
+    this.canvasCtx!.putImageData(img, 0, 0, 0, 0, w, h);
 
     const sx0 = Math.round(cam.worldToScreenX(tx0 * unit)), sy0 = Math.round(cam.worldToScreenY(ty0 * unit));
     const sx1 = Math.round(cam.worldToScreenX(tx1 * unit)), sy1 = Math.round(cam.worldToScreenY(ty1 * unit));

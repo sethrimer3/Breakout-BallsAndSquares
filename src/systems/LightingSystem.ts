@@ -2,7 +2,6 @@ import { visibleRoomLightIndices } from "../rendering/RoomLightIndex";
 import { fogRegionVisible } from "../rendering/fogRegionVisible";
 import type { FogOfWar } from "../world/FogOfWar";
 import { FACILITY, LIGHT, SOLDIER } from "../config";
-import { gridRaycast, makeRayHit } from "../core/gridRaycast";
 import type { Soldier } from "../entities/Soldier";
 import { SOLDIER_SHAPES, rayPolygonDistance, shapeOccluder, soldierShapeIndex } from "../entities/soldierShapes";
 import type { CameraSystem } from "./CameraSystem";
@@ -118,8 +117,6 @@ export interface FixtureLight {
 }
 
 const EMPTY_LIT: LitCells = { cells: new Int32Array(0), count: 0 };
-
-const rayHit = makeRayHit();
 
 /**
  * Ray-circle intersection distance along ray `(ox, oy) + t*(dx, dy)` for `t >= 0`.
@@ -499,33 +496,22 @@ export class LightingSystem {
     }
 
     // 3) Silhouette corners of solid terrain cells within the light radius (Rev 2).
+    const W = world.width;
+    const H = world.height;
+    const subW = world.subWidth;
+    const subH = world.subHeight;
+    const health = world.health;
+    const subHealth = world.subHealth;
     const gx0 = Math.max(1, Math.floor((ox - radius) / cs));
     const gy0 = Math.max(1, Math.floor((oy - radius) / cs));
-    const gx1 = Math.min(this.world.width - 1, Math.ceil((ox + radius) / cs));
-    const gy1 = Math.min(this.world.height - 1, Math.ceil((oy + radius) / cs));
+    const gx1 = Math.min(W - 1, Math.ceil((ox + radius) / cs));
+    const gy1 = Math.min(H - 1, Math.ceil((oy + radius) / cs));
     const r2 = radius * radius;
     let cornerAngles = this.cornerAngles;
     let cornerDist2 = this.cornerDist2;
     let cornerCount = 0;
 
-    // Corners are found on the half-size grid, so half-size blocks (Blight
-    // sub-pixels, rubble, lab equipment) cast their own shadows. Whole-cell
-    // vertices are always checked; the extra half-step vertices only inside
-    // cells that hold half-size blocks.
-    const addCorner = (vx: number, vy: number): void => {
-      const s00 = world.subSolidAt(vx - 1, vy - 1) ? 1 : 0;
-      const s10 = world.subSolidAt(vx, vy - 1) ? 1 : 0;
-      const s01 = world.subSolidAt(vx - 1, vy) ? 1 : 0;
-      const s11 = world.subSolidAt(vx, vy) ? 1 : 0;
-      const sum = s00 + s10 + s01 + s11;
-      // Only outer/inner corners (1 or 3 solid cells, or 2 diagonal cells) are silhouette vertices;
-      // 0 (open air), 4 (interior solid), or 2 side-by-side (flat wall seam) need no corner ray.
-      const isDiagonal = sum === 2 && s00 === s11;
-      if (sum !== 1 && sum !== 3 && !isDiagonal) return;
-      const dx = vx * ss - ox;
-      const dy = vy * ss - oy;
-      const d2 = dx * dx + dy * dy;
-      if (d2 > r2 || d2 < 1e-6) return;
+    const pushCorner = (dx: number, dy: number, d2: number): void => {
       if (cornerCount >= cornerAngles.length) {
         const nextLen = cornerAngles.length * 2;
         const na = new Float64Array(nextLen);
@@ -540,24 +526,77 @@ export class LightingSystem {
       cornerDist2[cornerCount] = d2;
       cornerCount++;
     };
+
+    // Corners are found on the half-size grid, so half-size blocks (Blight
+    // sub-pixels, rubble, lab equipment) cast their own shadows. Whole-cell
+    // vertices are always checked; the extra half-step vertices only inside
+    // cells that hold half-size blocks.
+    const subSolid = (sx: number, sy: number): number =>
+      (sx >>> 0) >= subW || (sy >>> 0) >= subH || health[(sy >> 1) * W + (sx >> 1)] > 0 || subHealth[sy * subW + sx] > 0 ? 1 : 0;
+
+    const addCorner = (vx: number, vy: number): void => {
+      const dx = vx * ss - ox;
+      const dy = vy * ss - oy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > r2 || d2 < 1e-6) return;
+      const s00 = subSolid(vx - 1, vy - 1);
+      const s10 = subSolid(vx, vy - 1);
+      const s01 = subSolid(vx - 1, vy);
+      const s11 = subSolid(vx, vy);
+      const sum = s00 + s10 + s01 + s11;
+      // Only outer/inner corners (1 or 3 solid cells, or 2 diagonal cells) are silhouette vertices;
+      // 0 (open air), 4 (interior solid), or 2 side-by-side (flat wall seam) need no corner ray.
+      if (sum !== 1 && sum !== 3 && !(sum === 2 && s00 === s11)) return;
+      pushCorner(dx, dy, d2);
+    };
+
+    const invCs = 1 / cs;
     for (let gy = gy0; gy <= gy1; gy++) {
       const dy = gy * cs - oy;
-      if (dy * dy > r2) continue;
-      for (let gx = gx0; gx <= gx1; gx++) addCorner(gx * 2, gy * 2);
+      const dy2 = dy * dy;
+      if (dy2 > r2) continue;
+      const reachX = Math.sqrt(r2 - dy2);
+      const xStart = Math.max(gx0, Math.floor((ox - reachX) * invCs));
+      const xEnd = Math.min(gx1, Math.ceil((ox + reachX) * invCs));
+      const row0 = (gy - 1) * W;
+      const row1 = gy * W;
+      const vy = gy * 2;
+      const sRow0 = (vy - 1) * subW;
+      const sRow1 = vy * subW;
+      for (let gx = xStart; gx <= xEnd; gx++) {
+        const dx = gx * cs - ox;
+        const d2 = dx * dx + dy2;
+        if (d2 > r2 || d2 < 1e-6) continue;
+        const vx = gx * 2;
+        const s00 = health[row0 + gx - 1] > 0 || subHealth[sRow0 + vx - 1] > 0 ? 1 : 0;
+        const s10 = health[row0 + gx] > 0 || subHealth[sRow0 + vx] > 0 ? 1 : 0;
+        const s01 = health[row1 + gx - 1] > 0 || subHealth[sRow1 + vx - 1] > 0 ? 1 : 0;
+        const s11 = health[row1 + gx] > 0 || subHealth[sRow1 + vx] > 0 ? 1 : 0;
+        const sum = s00 + s10 + s01 + s11;
+        if (sum !== 1 && sum !== 3 && !(sum === 2 && s00 === s11)) continue;
+        pushCorner(dx, dy, d2);
+      }
     }
-    const W = world.width;
-    for (let cy = gy0 - 1; cy <= gy1; cy++) {
-      if (cy < 0 || cy >= world.height) continue;
-      for (let cx = gx0 - 1; cx <= gx1; cx++) {
-        if (cx < 0 || cx >= W || world.health[cy * W + cx] > 0 || !world.anySolidInCell(cx, cy)) continue;
+    const anySubInCell = (cx: number, cy: number): boolean => {
+      const s0 = (cy * 2) * subW + cx * 2;
+      return subHealth[s0] > 0 || subHealth[s0 + 1] > 0 || subHealth[s0 + subW] > 0 || subHealth[s0 + subW + 1] > 0;
+    };
+    const cy0 = Math.max(0, gy0 - 1);
+    const cy1 = Math.min(H - 1, gy1);
+    const cxMinBound = Math.max(0, gx0 - 1);
+    const cxMaxBound = Math.min(W - 1, gx1);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const row = cy * W;
+      for (let cx = cxMinBound; cx <= cxMaxBound; cx++) {
+        if (health[row + cx] > 0 || !anySubInCell(cx, cy)) continue;
         const vx = cx * 2;
         const vy = cy * 2;
         addCorner(vx + 1, vy + 1);
         addCorner(vx + 1, vy);
         addCorner(vx, vy + 1);
         // The far edges' midpoints belong to the neighbor too; skip them if it is mixed as well.
-        if (cx + 1 >= W || world.health[cy * W + cx + 1] > 0 || !world.anySolidInCell(cx + 1, cy)) addCorner(vx + 2, vy + 1);
-        if (cy + 1 >= world.height || world.health[(cy + 1) * W + cx] > 0 || !world.anySolidInCell(cx, cy + 1)) addCorner(vx + 1, vy + 2);
+        if (cx + 1 >= W || health[row + cx + 1] > 0 || !anySubInCell(cx + 1, cy)) addCorner(vx + 2, vy + 1);
+        if (cy + 1 >= H || health[row + W + cx] > 0 || !anySubInCell(cx, cy + 1)) addCorner(vx + 1, vy + 2);
       }
     }
 
@@ -595,7 +634,7 @@ export class LightingSystem {
       if (!s.alive || s.id === ownerId) continue;
       const dx = s.x - ox;
       const dy = s.y - oy;
-      const dist = Math.hypot(dx, dy);
+      const dist = Math.sqrt(dx * dx + dy * dy);
       if (dist <= occR + 0.2 || dist > radius + occR * 1.5) continue;
       const o = occ[occN] ?? (occ[occN] = { x: 0, y: 0, n: 0, poly: new Float32Array(16), minAngle: -Math.PI, maxAngle: Math.PI });
       occN++;
@@ -671,6 +710,12 @@ export class LightingSystem {
     angles.subarray(0, n).sort();
 
     // Trace each ray against the terrain grid and occluding soldiers.
+    const startSx = Math.floor(ox / ss);
+    const startSy = Math.floor(oy / ss);
+    const startCellX0 = startSx * ss;
+    const startCellX1 = (startSx + 1) * ss;
+    const startCellY0 = startSy * ss;
+    const startCellY1 = (startSy + 1) * ss;
     for (let k = 0; k < n; k++) {
       const ang = angles[k];
       const rdx = Math.cos(ang);
@@ -678,9 +723,35 @@ export class LightingSystem {
 
       let bestT = radius;
       let hitTerrain = false;
-      if (gridRaycast(world.subSolidQuery, ss, ox, oy, rdx, rdy, radius, rayHit)) {
-        bestT = rayHit.t;
-        hitTerrain = true;
+      // Inlined Amanatides–Woo sub-grid DDA (origin is guaranteed non-solid above).
+      let sx = startSx;
+      let sy = startSy;
+      const stepX = rdx > 0 ? 1 : -1;
+      const stepY = rdy > 0 ? 1 : -1;
+      const adx = rdx < 0 ? -rdx : rdx;
+      const ady = rdy < 0 ? -rdy : rdy;
+      const tDeltaX = adx > 1e-12 ? ss / adx : Infinity;
+      const tDeltaY = ady > 1e-12 ? ss / ady : Infinity;
+      let tMaxX = adx > 1e-12 ? (rdx > 0 ? startCellX1 - ox : ox - startCellX0) / adx : Infinity;
+      let tMaxY = ady > 1e-12 ? (rdy > 0 ? startCellY1 - oy : oy - startCellY0) / ady : Infinity;
+      for (;;) {
+        let t: number;
+        if (tMaxX < tMaxY) {
+          t = tMaxX;
+          if (t > radius) break;
+          sx += stepX;
+          tMaxX += tDeltaX;
+        } else {
+          t = tMaxY;
+          if (t > radius) break;
+          sy += stepY;
+          tMaxY += tDeltaY;
+        }
+        if ((sx >>> 0) >= subW || (sy >>> 0) >= subH || health[(sy >> 1) * W + (sx >> 1)] > 0 || subHealth[sy * subW + sx] > 0) {
+          bestT = t;
+          hitTerrain = true;
+          break;
+        }
       }
 
       // Check soldier occluders (circles or rotated outlines).
@@ -733,35 +804,66 @@ export class LightingSystem {
     radius: number,
     wallDepth = 1,
   ): void {
-    const cs = this.world.cellSize;
-    const step = cs * 0.5;
+    const w = this.world;
+    const W = w.width;
+    const H = w.height;
+    const subW = w.subWidth;
+    const health = w.health;
+    const subHealth = w.subHealth;
+    const cs = w.cellSize;
+    const invCs = 1 / cs;
+    const invStep = 2 / cs;
     if (++this.litStamp === 0xffffffff) {
       this.litStamps.fill(0);
       this.litStamp = 1;
     }
+    const stamp = this.litStamp;
+    const stamps = this.litStamps;
+    const cells = out.cells;
+    const weights = out.weights;
+    const cap = cells.length;
+    const mark = (cx: number, cy: number): void => {
+      if ((cx >>> 0) >= W || (cy >>> 0) >= H) return;
+      const i = cy * W + cx;
+      if (stamps[i] === stamp) return;
+      // Empty cells are also stable for the duration of this synchronous trace.
+      stamps[i] = stamp;
+      if (health[i] === 0) {
+        const s0 = (cy * 2) * subW + cx * 2;
+        if (subHealth[s0] === 0 && subHealth[s0 + 1] === 0 && subHealth[s0 + subW] === 0 && subHealth[s0 + subW + 1] === 0) return;
+      }
+      if (out.count < cap) {
+        if (weights) weights[out.count] = 1;
+        cells[out.count++] = i;
+      }
+    };
     let ax = poly[(n - 1) * 2];
     let ay = poly[(n - 1) * 2 + 1];
     for (let i = 0; i < n; i++) {
       const bx = poly[i * 2];
       const by = poly[i * 2 + 1];
-      const steps = Math.ceil(Math.hypot(bx - ax, by - ay) / step);
+      const edx = bx - ax;
+      const edy = by - ay;
+      const steps = Math.ceil(Math.sqrt(edx * edx + edy * edy) * invStep);
+      const invSteps = steps > 0 ? 1 / steps : 0;
       for (let k = 1; k <= steps; k++) {
-        const f = k / steps;
-        const px = ax + (bx - ax) * f;
-        const py = ay + (by - ay) * f;
+        const f = k * invSteps;
+        const px = ax + edx * f;
+        const py = ay + edy * f;
         // At grazing angles the perimeter can sit on the face itself, so also look
         // slightly further from the light along each axis.
-        const cx = Math.floor(px / cs), cy = Math.floor(py / cs);
-        this.markCell(cx, cy, out);
-        const adjacentX = Math.floor((px + (px > ox ? 1 : -1)) / cs);
-        const adjacentY = Math.floor((py + (py > oy ? 1 : -1)) / cs);
-        if (adjacentX !== cx) this.markCell(adjacentX, cy, out);
-        if (adjacentY !== cy) this.markCell(cx, adjacentY, out);
+        const cx = Math.floor(px * invCs);
+        const cy = Math.floor(py * invCs);
+        mark(cx, cy);
+        const adjacentX = Math.floor((px + (px > ox ? 1 : -1)) * invCs);
+        const adjacentY = Math.floor((py + (py > oy ? 1 : -1)) * invCs);
+        if (adjacentX !== cx) mark(adjacentX, cy);
+        if (adjacentY !== cy) mark(cx, adjacentY);
       }
       ax = bx;
       ay = by;
     }
-    if (wallDepth > 1 && out.weights) {
+    if (wallDepth > 1 && weights) {
       this.expandLitWallDepth(ox, oy, radius, out, wallDepth);
     }
   }
@@ -814,20 +916,6 @@ export class LightingSystem {
       layerStart = layerEnd;
       layerEnd = out.count;
       if (layerStart === layerEnd) break;
-    }
-  }
-
-  private markCell(cx: number, cy: number, out: LitCells): void {
-    const w = this.world;
-    if (!w.inBounds(cx, cy)) return;
-    const i = cy * w.width + cx;
-    if (this.litStamps[i] === this.litStamp) return;
-    // Empty cells are also stable for the duration of this synchronous trace.
-    this.litStamps[i] = this.litStamp;
-    if (w.health[i] === 0 && !w.anySolidInCell(cx, cy)) return;
-    if (out.count < out.cells.length) {
-      if (out.weights) out.weights[out.count] = 1;
-      out.cells[out.count++] = i;
     }
   }
 }

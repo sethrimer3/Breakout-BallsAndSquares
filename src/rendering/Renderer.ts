@@ -189,7 +189,11 @@ export class Renderer {
   draw(): void {
     const { ctx, game } = this;
     const metrics = game.frameTimings?.current;
-    let passStart = performance.now();
+    const wallClockMs = performance.now();
+    const wallClockSec = wallClockMs / 1000;
+    const still = this.motion.matches;
+    const animSec = still ? 0 : wallClockSec;
+    let passStart = wallClockMs;
     const cam = game.camera;
     const w = cam.viewW;
     const h = cam.viewH;
@@ -202,31 +206,33 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h);
     // The spawn room's bare concrete slab.
     const tube = game.labSave.spawn === game.labDef.start ? game.world.startingTube : null;
-    const slab = {
-      x0: tube?.x0 ?? game.world.roomX0,
-      y0: tube?.y0 ?? game.world.roomY0,
-      x1: tube ? tube.x1 + 1 : game.world.roomX0 + game.world.roomSize,
-      y1: tube ? tube.y1 + 1 : game.world.roomY0 + game.world.roomSize,
-    };
     {
       const cs = game.world.cellSize;
+      const sx0 = tube?.x0 ?? game.world.roomX0;
+      const sy0 = tube?.y0 ?? game.world.roomY0;
+      const sx1 = tube ? tube.x1 + 1 : game.world.roomX0 + game.world.roomSize;
+      const sy1 = tube ? tube.y1 + 1 : game.world.roomY0 + game.world.roomSize;
       ctx.fillStyle = COLORS.spawnFloor;
-      ctx.fillRect(cam.worldToScreenX(slab.x0 * cs), cam.worldToScreenY(slab.y0 * cs),
-        (slab.x1 - slab.x0) * cs * cam.zoom, (slab.y1 - slab.y0) * cs * cam.zoom);
+      ctx.fillRect(cam.worldToScreenX(sx0 * cs), cam.worldToScreenY(sy0 * cs),
+        (sx1 - sx0) * cs * cam.zoom, (sy1 - sy0) * cs * cam.zoom);
     }
 
     game.terrain.drawFloor(ctx, cam);
     // Bumps in the floor catch nearby lights (before the lightmap tints and shadows them).
     if (game.floorRelief) {
-      const start = performance.now();
+      const start = metrics ? performance.now() : 0;
       this.floorRelief.draw(ctx, game, this.dpr);
       if (metrics) metrics.floorReliefMs = performance.now() - start;
     }
     game.terrain.draw(ctx, cam, game.showChunkBorders);
-    { const start = performance.now(); this.drawSubPixels(); if (metrics) metrics.subPixelDrawMs = performance.now() - start; }
+    {
+      const start = metrics ? performance.now() : 0;
+      this.drawSubPixels();
+      if (metrics) metrics.subPixelDrawMs = performance.now() - start;
+    }
     this.drawDoors();
     drawSpecialPlinths(ctx, cam, game.world);
-    this.lateAtmosphere.drawFloorProps(ctx, cam, game.world, this.motion.matches ? 0 : performance.now() / 1000);
+    this.lateAtmosphere.drawFloorProps(ctx, cam, game.world, animSec);
 
     // Subtle starting-room frame so the spawn zone stays recognizable.
     const cs = game.world.cellSize;
@@ -239,27 +245,33 @@ export class Renderer {
 
     this.drawCasings();
     this.drawOpaqueParticles();
-    { const end = performance.now(); if (metrics) metrics.albedoMs = end - passStart; passStart = end; }
+    if (metrics) { const end = performance.now(); metrics.albedoMs = end - passStart; passStart = end; }
 
     // 2) Dynamic lighting pass: multiply shadow-clipped lightmap over the albedo
     //    scene + additive air-scatter cone so shadows behind walls & soldiers pop.
     this.lightRenderer.renderLighting(ctx, game, this.dpr);
-    { const end = performance.now(); if (metrics) metrics.lightingMs = end - passStart; passStart = end; }
-    this.lateAtmosphere.drawAtmosphere(ctx, cam, game.world, atmosphere, this.motion.matches ? 0 : performance.now() / 1000);
+    if (metrics) { const end = performance.now(); metrics.lightingMs = end - passStart; passStart = end; }
+    this.lateAtmosphere.drawAtmosphere(ctx, cam, game.world, atmosphere, animSec);
     const fog = game.fogOff ? undefined : game.fog;
     game.terrain.drawLabGlow(ctx, cam, game.runStats.time);
-    game.terrain.drawPanels(ctx, cam, performance.now() / 1000, false, fog);
-    game.terrain.drawLabLights(ctx, cam, performance.now() / 1000, this.motion.matches, fog);
-    { const start = performance.now(); this.drawSubPixelLights(performance.now() / 1000, this.motion.matches); if (metrics) metrics.subPixelDrawMs += performance.now() - start; }
+    game.terrain.drawPanels(ctx, cam, wallClockSec, false, fog);
+    game.terrain.drawLabLights(ctx, cam, wallClockSec, still, fog);
+    {
+      const start = metrics ? performance.now() : 0;
+      this.drawSubPixelLights(wallClockSec, still);
+      if (metrics) metrics.subPixelDrawMs += performance.now() - start;
+    }
     this.drawSentries();
     game.late.draw(ctx, cam);
-    this.creatureRenderer.draw(ctx, cam, game.creatures, this.motion.matches ? 0 : performance.now() / 1000);
-    const wallClockMs = performance.now();
-    const still = this.motion.matches;
+    this.creatureRenderer.draw(ctx, cam, game.creatures, animSec);
     game.terrain.drawSurfaceOutlines(ctx, cam);
-    drawSpecialBlocks(ctx, cam, game.specials, this.motion.matches ? 0 : performance.now() / 1000);
-    { const start = performance.now(); this.wardenRenderer.draw(ctx, cam, game.wardens, game.specials, this.motion.matches ? 0 : performance.now() / 1000); if (metrics) metrics.wardenDrawMs = performance.now() - start; }
-    { const end = performance.now(); if (metrics) metrics.worldEffectsMs = end - passStart; passStart = end; }
+    drawSpecialBlocks(ctx, cam, game.specials, animSec);
+    {
+      const start = metrics ? performance.now() : 0;
+      this.wardenRenderer.draw(ctx, cam, game.wardens, game.specials, animSec);
+      if (metrics) metrics.wardenDrawMs = performance.now() - start;
+    }
+    if (metrics) { const end = performance.now(); metrics.worldEffectsMs = end - passStart; passStart = end; }
 
     // 3) Emissive / post-light pass: cell hit highlights, crimson growth pulses,
     //    directional muzzle flares, bullet tracers, sparks, aim indicator, vignette.
@@ -277,21 +289,21 @@ export class Renderer {
 
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    this.drawDoorGlow(still ? 0 : wallClockMs / 1000);
+    this.drawDoorGlow(animSec);
     this.drawBlightCorePulses();
     this.drawLoot();
-    drawSpecialGlow(ctx, cam, game.specials, this.motion.matches ? 0 : performance.now() / 1000);
+    drawSpecialGlow(ctx, cam, game.specials, animSec);
     this.drawGrowthPulses();
     if (fiery) this.fieryFlash.drawHotPixels(ctx, game);
     else this.drawMuzzleFlares();
     this.drawBullets();
-    this.fireRenderer.drawGlow(ctx, cam, game.fire, game.world, still ? 0 : wallClockMs / 1000);
+    this.fireRenderer.drawGlow(ctx, cam, game.fire, game.world, animSec);
     this.drawAdditiveParticles();
     ctx.restore();
 
-    { const end = performance.now(); if (metrics) metrics.combatEffectsMs = end - passStart; passStart = end; }
-    this.bloomRenderer.render(ctx, game, this.fireRenderer, still, wallClockMs / 1000);
-    { const end = performance.now(); if (metrics) metrics.bloomMs = end - passStart; passStart = end; }
+    if (metrics) { const end = performance.now(); metrics.combatEffectsMs = end - passStart; passStart = end; }
+    this.bloomRenderer.render(ctx, game, this.fireRenderer, still, wallClockSec);
+    if (metrics) { const end = performance.now(); metrics.bloomMs = end - passStart; passStart = end; }
 
     drawMapBoundary(ctx, game.world, cam);
 
@@ -300,18 +312,18 @@ export class Renderer {
       this.fogRenderer.draw(ctx, cam);
       game.terrain.drawBlightThroughFog(ctx, cam);
     }
-    { const end = performance.now(); if (metrics) metrics.fogRenderMs = end - passStart; passStart = end; }
-    game.terrain.drawBlightEdges(ctx, cam, still ? 0 : wallClockMs / 1000);
-    { const end = performance.now(); if (metrics) metrics.blightEdgesMs = end - passStart; passStart = end; }
+    if (metrics) { const end = performance.now(); metrics.fogRenderMs = end - passStart; passStart = end; }
+    game.terrain.drawBlightEdges(ctx, cam, animSec);
+    if (metrics) { const end = performance.now(); metrics.blightEdgesMs = end - passStart; passStart = end; }
     this.deploymentOverlay.draw(ctx, game);
     // Generator tier rims sit on top of the Blight's own edges (Blight shows through fog).
-    drawGeneratorRims(ctx, cam, game.world, still ? 0 : wallClockMs / 1000);
+    drawGeneratorRims(ctx, cam, game.world, animSec);
     this.drawExoticMatter(wallClockMs, still);
     // Soldiers are drawn after lighting and fog so the pixel-art sprite keeps
     // its full palette even when it outruns the light creeping after it.
     drawWeaponExpansion(ctx, game, still);
     // The deployment portal sits under the operators stepping out of it.
-    if (game.portal) drawSpawnPortal(ctx, cam, game.portal, still ? 0 : wallClockMs / 1000);
+    if (game.portal) drawSpawnPortal(ctx, cam, game.portal, animSec);
     const symbioteFrame = still || game.lighting.quality === "low" ? 0 : Math.floor(wallClockMs / 180);
     this.drawSoldiers(symbioteFrame);
     this.drawGrenades();
@@ -319,8 +331,8 @@ export class Renderer {
     drawGoo(ctx, cam, game.combat.goo, still, game.lighting.quality === "low");
     this.drawTurrets();
     game.late.drawOverlay(ctx, cam);
-    this.damageNumberRenderer.draw(ctx, cam, game.damageNumbers, this.motion.matches, game.fogOff ? undefined : game.fog);
-    this.drawAimIndicator();
+    this.damageNumberRenderer.draw(ctx, cam, game.damageNumbers, still, fog);
+    this.drawAimIndicator(wallClockSec);
     this.drawGateNotice();
     drawSpecialNotice(ctx, cam, game.specialNotice, game.runStats.time);
     this.offscreenSoldiers.draw(ctx, game, symbioteFrame);
@@ -508,16 +520,20 @@ export class Renderer {
     const sp = game.subPixels;
     if (sp.count === 0) return;
     const cam = game.camera;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
     const ss = game.world.subCellSize;
-    const sz = Math.max(1, ss * cam.zoom);
+    const sz = Math.max(1, ss * zoom);
     const half = sz * 0.5;
     const col = this.subColorScratch;
     const tex = this.subTexelScratch;
     const simple = half <= 1.5;
+    let lastFill = "";
     for (let i = 0; i < sp.count; i++) {
-      const sx = cam.worldToScreenX(sp.x[i]);
-      const sy = cam.worldToScreenY(sp.y[i]);
-      if (sx + half < 0 || sy + half < 0 || sx - half > cam.viewW || sy - half > cam.viewH) continue;
+      const sx = (sp.x[i] - camX) * zoom + halfW;
+      if (sx + half < 0 || sx - half > vw) continue;
+      const sy = (sp.y[i] - camY) * zoom + halfH;
+      if (sy + half < 0 || sy - half > vh) continue;
       const origSx = sp.origSx[i];
       const origSy = sp.origSy[i];
       const kind = sp.kind[i];
@@ -525,14 +541,16 @@ export class Renderer {
       const x0 = sx - half;
       const y0 = sy - half;
       if (simple) {
-        ctx.fillStyle = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`;
+        const fill = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`;
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
         ctx.fillRect(x0, y0, sz, sz);
         continue;
       }
       for (let oy = 0; oy < 2; oy++) {
         for (let ox = 0; ox < 2; ox++) {
           subPixelTexelShade(kind, origSx, origSy, ox, oy, true, true, true, true, col, tex);
-          ctx.fillStyle = `rgb(${tex[0]},${tex[1]},${tex[2]})`;
+          const fill = `rgb(${tex[0]},${tex[1]},${tex[2]})`;
+          if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
           ctx.fillRect(x0 + ox * half, y0 + oy * half, half, half);
         }
       }
@@ -582,33 +600,37 @@ export class Renderer {
     const cam = game.camera;
     const c = game.casings;
     if (c.count === 0) return;
-    const len = Math.max(2, 2.3 * cam.zoom);
-    const wid = Math.max(1, 1.0 * cam.zoom);
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const len = Math.max(2, 2.3 * zoom);
+    const wid = Math.max(1, 1.0 * zoom);
     const halfL = len * 0.5;
-    const halfW = wid * 0.5;
+    const halfW2 = wid * 0.5;
+    const lenHi = len * 0.45;
+    const widHi = wid * 0.6;
     const dpr = this.dpr;
-    const vw = cam.viewW;
-    const vh = cam.viewH;
     let drew = false;
+    let lastAlpha = 1;
     for (let i = 0; i < c.count; i++) {
-      const sx = cam.worldToScreenX(c.x[i]);
-      const sy = cam.worldToScreenY(c.y[i]);
-      if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
+      const sx = (c.x[i] - camX) * zoom + halfW;
+      if (sx < -20 || sx > vw + 20) continue;
+      const sy = (c.y[i] - camY) * zoom + halfH;
+      if (sy < -20 || sy > vh + 20) continue;
       drew = true;
       const a = Math.min(1, (c.life[i] / c.maxLife[i]) * 1.4);
       const ang = c.angle[i];
       const cos = Math.cos(ang) * dpr;
       const sin = Math.sin(ang) * dpr;
-      ctx.globalAlpha = a;
+      if (a !== lastAlpha) { ctx.globalAlpha = a; lastAlpha = a; }
       ctx.setTransform(cos, sin, -sin, cos, sx * dpr, sy * dpr);
       ctx.fillStyle = "#e8b85c";
-      ctx.fillRect(-halfL, -halfW, len, wid);
+      ctx.fillRect(-halfL, -halfW2, len, wid);
       ctx.fillStyle = "#fff1b8";
-      ctx.fillRect(-halfL, -halfW, len * 0.45, wid * 0.6);
+      ctx.fillRect(-halfL, -halfW2, lenHi, widHi);
     }
     if (drew) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.globalAlpha = 1;
+      if (lastAlpha !== 1) ctx.globalAlpha = 1;
     }
   }
 
@@ -1397,37 +1419,53 @@ export class Renderer {
     const innerR = Math.max(2, outerR - bandHalf * 2);
 
     const reach = outerR + 4;
+    const minR = Math.max(0, innerR - 2);
+    const minR2 = minR * minR;
+    const maxR = outerR + 2;
+    const maxR2 = maxR * maxR;
     const gx0 = Math.floor((b.x - reach) / ART_PIXEL);
     const gx1 = Math.floor((b.x + reach) / ART_PIXEL);
     const gy0 = Math.floor((b.y - reach) / ART_PIXEL);
     const gy1 = Math.floor((b.y + reach) / ART_PIXEL);
+    let lastFill = "";
+    let lastAlpha = -1;
     for (let gy = gy0; gy <= gy1; gy++) {
+      const dy = (gy + 0.5) * ART_PIXEL - b.y;
+      const dy2 = dy * dy;
+      if (dy2 > maxR2) continue;
       for (let gx = gx0; gx <= gx1; gx++) {
         const dx = (gx + 0.5) * ART_PIXEL - b.x;
-        const dy = (gy + 0.5) * ART_PIXEL - b.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < innerR - 2 || dist > outerR + 2) continue;
+        const d2 = dx * dx + dy2;
+        if (d2 < minR2 || d2 > maxR2) continue;
+        const dist = Math.sqrt(d2);
 
-        let rel = Math.atan2(dy, dx) - startAngle;
-        while (rel < 0) rel += Math.PI * 2;
-        while (rel >= Math.PI * 2) rel -= Math.PI * 2;
-        if (sweepEased < 1 && rel > maxAngle) continue;
+        if (sweepEased < 1) {
+          let rel = Math.atan2(dy, dx) - startAngle;
+          if (rel < 0) rel += Math.PI * 2;
+          else if (rel >= Math.PI * 2) rel -= Math.PI * 2;
+          if (rel > maxAngle) continue;
+        }
 
+        let fill: string;
+        let a: number;
         if (dist <= outerR && dist >= innerR) {
           if (dist > outerR - 1.2) {
-            ctx.fillStyle = "#ffffff";
-            ctx.globalAlpha = alpha;
+            fill = "#ffffff";
+            a = alpha;
           } else {
             const depth = (dist - innerR) / Math.max(1e-4, outerR - innerR);
-            ctx.fillStyle = depth > 0.45 ? "#a8f5ff" : "#3fb6d8";
-            ctx.globalAlpha = alpha * 0.9;
+            fill = depth > 0.45 ? "#a8f5ff" : "#3fb6d8";
+            a = alpha * 0.9;
           }
-          fillArtPixel(ctx, cam, gx, gy);
         } else if (bayer(gx, gy) < 0.45) {
-          ctx.fillStyle = "#38d6ff";
-          ctx.globalAlpha = alpha * 0.35;
-          fillArtPixel(ctx, cam, gx, gy);
+          fill = "#38d6ff";
+          a = alpha * 0.35;
+        } else {
+          continue;
         }
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+        if (a !== lastAlpha) { ctx.globalAlpha = a; lastAlpha = a; }
+        fillArtPixel(ctx, cam, gx, gy);
       }
     }
     ctx.globalAlpha = 1;
@@ -1475,15 +1513,18 @@ export class Renderer {
     const p = game.particles;
     if (p.count === 0) return;
     const cam = game.camera;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
     let lastFill = "";
     for (let i = 0; i < p.count; i++) {
       const k = p.kind[i];
       if (k !== PKind.Debris && k !== PKind.Smoke) continue;
+      const sx = (p.x[i] - camX) * zoom + halfW;
+      const sz = Math.max(1.5, p.size[i] * zoom);
+      if (sx + sz + 1 < 0 || sx - sz - 1 > vw) continue;
+      const sy = (p.y[i] - camY) * zoom + halfH;
+      if (sy + sz + 1 < 0 || sy - sz - 1 > vh) continue;
       const a = Math.max(0, p.life[i] / p.maxLife[i]);
-      const sx = cam.worldToScreenX(p.x[i]);
-      const sy = cam.worldToScreenY(p.y[i]);
-      const sz = Math.max(1.5, p.size[i] * cam.zoom);
-      if (sx + sz + 1 < 0 || sy + sz + 1 < 0 || sx - sz - 1 > cam.viewW || sy - sz - 1 > cam.viewH) continue;
       if (k === PKind.Smoke) {
         ctx.globalAlpha = a * 0.22;
         ctx.drawImage(this.sprites.dot, sx - sz, sy - sz, sz * 2, sz * 2);
@@ -1491,7 +1532,7 @@ export class Renderer {
         ctx.globalAlpha = a;
         const fill = hexColor(p.color[i]);
         if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
-        ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
+        ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
       }
     }
     ctx.globalAlpha = 1;
@@ -1502,27 +1543,30 @@ export class Renderer {
     const p = game.particles;
     if (p.count === 0) return;
     const cam = game.camera;
-    const stride = cam.zoom < 1 ? Math.ceil(1 / cam.zoom) : 1;
+    const camX = cam.x, camY = cam.y, zoom = cam.zoom;
+    const vw = cam.viewW, vh = cam.viewH, halfW = vw * 0.5, halfH = vh * 0.5;
+    const stride = zoom < 1 ? Math.ceil(1 / zoom) : 1;
+    const sparkPad = ART_PIXEL * zoom + 1;
     let lastFill = "";
     for (let i = 0; i < p.count; i++) {
       const k = p.kind[i];
       if (k === PKind.Debris || k === PKind.Smoke) continue;
+      const px = p.x[i], py = p.y[i];
+      const sx = (px - camX) * zoom + halfW;
+      const sy = (py - camY) * zoom + halfH;
       const a = Math.max(0, p.life[i] / p.maxLife[i]);
-      const sx = cam.worldToScreenX(p.x[i]);
-      const sy = cam.worldToScreenY(p.y[i]);
       if (k === PKind.Spark) {
         // Pixel-art streak: a one-pixel line from the tail to a brighter head.
-        const tailX = p.x[i] - p.vx[i] * 0.026;
-        const tailY = p.y[i] - p.vy[i] * 0.026;
-        const tx = cam.worldToScreenX(tailX);
-        const ty = cam.worldToScreenY(tailY);
-        const pad = ART_PIXEL * cam.zoom + 1;
-        if (Math.max(sx, tx) < -pad || Math.min(sx, tx) > cam.viewW + pad ||
-            Math.max(sy, ty) < -pad || Math.min(sy, ty) > cam.viewH + pad) continue;
+        const tailX = px - p.vx[i] * 0.026;
+        const tailY = py - p.vy[i] * 0.026;
+        const tx = (tailX - camX) * zoom + halfW;
+        const ty = (tailY - camY) * zoom + halfH;
+        if (Math.max(sx, tx) < -sparkPad || Math.min(sx, tx) > vw + sparkPad ||
+            Math.max(sy, ty) < -sparkPad || Math.min(sy, ty) > vh + sparkPad) continue;
         const fill = hexColor(p.color[i]);
         if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
         const ax = Math.floor(tailX / ART_PIXEL), ay = Math.floor(tailY / ART_PIXEL);
-        const bx = Math.floor(p.x[i] / ART_PIXEL), by = Math.floor(p.y[i] / ART_PIXEL);
+        const bx = Math.floor(px / ART_PIXEL), by = Math.floor(py / ART_PIXEL);
         const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
         for (let s = 0; s <= steps; s += stride) {
           const t = s / steps;
@@ -1533,15 +1577,15 @@ export class Renderer {
         if (p.size[i] >= 1.5) {
           ctx.globalAlpha = a;
           if (lastFill !== "#fff6d8") { ctx.fillStyle = "#fff6d8"; lastFill = "#fff6d8"; }
-          fillArtPixel(ctx, cam, Math.floor(p.x[i] / ART_PIXEL), Math.floor(p.y[i] / ART_PIXEL));
+          fillArtPixel(ctx, cam, bx, by);
         }
       } else {
         // Burst: a dithered pixel disc that swells a little as it fades.
         const rWorld = Math.max(1, p.size[i] * (0.75 + 0.35 * (1 - a)));
-        const r = rWorld * cam.zoom;
-        if (sx + r + 1 < 0 || sy + r + 1 < 0 || sx - r - 1 > cam.viewW || sy - r - 1 > cam.viewH) continue;
+        const r = rWorld * zoom;
+        if (sx + r + 1 < 0 || sy + r + 1 < 0 || sx - r - 1 > vw || sy - r - 1 > vh) continue;
         ctx.globalAlpha = Math.min(1, a * 1.15);
-        drawPixelSprite(ctx, cam, pixelDiscSprite(rWorld / ART_PIXEL, p.color[i], a > 0.45 ? 1 : 0.5), p.x[i], p.y[i]);
+        drawPixelSprite(ctx, cam, pixelDiscSprite(rWorld / ART_PIXEL, p.color[i], a > 0.45 ? 1 : 0.5), px, py);
       }
     }
     ctx.globalAlpha = 1;
@@ -1579,7 +1623,7 @@ export class Renderer {
     }
   }
 
-  private drawAimIndicator(): void {
+  private drawAimIndicator(now: number): void {
     const { ctx, game } = this;
     const cam = game.camera;
     if (game.squad) {
@@ -1587,7 +1631,6 @@ export class Renderer {
       return;
     }
 
-    const now = performance.now() / 1000;
     const denied = game.spawnDenied;
     if (denied) drawSpawnDenied(ctx, cam, denied.x, denied.y, now - denied.t0, denied.unsurveyed);
 
